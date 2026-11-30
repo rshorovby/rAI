@@ -39,6 +39,7 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
@@ -511,9 +512,27 @@ def _migrate_player_focus_per_segment(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE player_focus_segment RENAME TO player_focus")
 
 
+def _telegram_identities_need_backfill(conn: sqlite3.Connection) -> bool:
+    if "users" not in _table_names(conn) or "identities" not in _table_names(conn):
+        return False
+    row = conn.execute(
+        """
+        SELECT 1 FROM users u
+        WHERE u.user_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM identities i
+            WHERE i.player_id = u.user_id AND i.provider = ?
+          )
+        LIMIT 1
+        """,
+        (PROVIDER_TELEGRAM,),
+    ).fetchone()
+    return row is not None
+
+
 def _backfill_telegram_identities(conn: sqlite3.Connection) -> None:
     """Реальные пользователи бота: users.user_id — это telegram id."""
-    if "users" not in _table_names(conn):
+    if not _telegram_identities_need_backfill(conn):
         return
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     for row in conn.execute("SELECT user_id FROM users WHERE user_id IS NOT NULL"):
@@ -536,6 +555,19 @@ def _drop_synthetic_trainer_telegram_identities(conn: sqlite3.Connection) -> Non
     """Карточка ученика без Telegram не является чатом с id = player_id."""
     tables = _table_names(conn)
     if "trainer_cards" not in tables or "identities" not in tables:
+        return
+    exists = conn.execute(
+        """
+        SELECT 1 FROM identities
+        WHERE provider = ?
+          AND subject = CAST(player_id AS TEXT)
+          AND player_id IN (SELECT player_id FROM trainer_cards)
+          AND player_id NOT IN (SELECT user_id FROM users)
+        LIMIT 1
+        """,
+        (PROVIDER_TELEGRAM,),
+    ).fetchone()
+    if not exists:
         return
     conn.execute(
         """

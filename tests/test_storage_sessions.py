@@ -36,6 +36,17 @@ def test_active_session_ttl(tmp_path):
         assert storage.load_active_session(6) is None
 
 
+def test_init_db_second_call_does_not_write_when_current(tmp_path):
+    with _tmp_db(tmp_path):
+        with storage._connect() as conn:
+            storage._init_db(conn)
+        with storage._connect() as conn:
+            storage._init_db(conn)
+            before = conn.total_changes
+            storage._init_db(conn)
+            assert conn.total_changes == before
+
+
 def test_usage_log_and_summary(tmp_path):
     with _tmp_db(tmp_path):
         storage.log_usage(1, "analyze", "gemini-3.5-flash", 100, 50, 10, 12.0, 0.01)
