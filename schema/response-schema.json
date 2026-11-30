@@ -542,8 +542,7 @@
       "properties": {
         "overall_score": {
           "type": "number",
-          "minimum": 0,
-          "maximum": 10
+          "description": "Итоговая оценка форхенда от 0 до 10."
         },
         "level_label": {
           "type": "string",
@@ -555,8 +554,7 @@
         },
         "phases": {
           "type": "array",
-          "minItems": 6,
-          "maxItems": 6,
+          "description": "Ровно 6 фаз в порядке: ready, unit_turn, backswing, forward_swing, contact, follow_through.",
           "items": {
             "type": "object",
             "propertyOrdering": [
@@ -574,19 +572,11 @@
             "properties": {
               "phase": {
                 "type": "string",
-                "enum": [
-                  "ready",
-                  "unit_turn",
-                  "backswing",
-                  "forward_swing",
-                  "contact",
-                  "follow_through"
-                ]
+                "description": "Код фазы: ready | unit_turn | backswing | forward_swing | contact | follow_through."
               },
               "score": {
                 "type": "number",
-                "minimum": 0,
-                "maximum": 10
+                "description": "Оценка фазы от 0 до 10."
               },
               "verdict": {
                 "type": "string",
