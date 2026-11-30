@@ -730,3 +730,48 @@ def test_elaboration_is_saved_on_the_job(tmp_path):
             headers=headers,
         )
         assert missing.status_code == 400
+
+
+def test_job_returns_phase_breakdown_when_stored(tmp_path):
+    import json
+
+    breakdown = {
+        "overall_score": 7.5,
+        "level_label": "Уверенный любитель",
+        "fix_first": "Раньше начинать поворот плеч",
+        "phases": [
+            {"phase": "ready", "score": 7.8, "verdict": "Отлично", "cue": "Лёгкая разножка."},
+            {"phase": "unit_turn", "score": 6.9, "verdict": "Улучшить", "cue": "Плечи до отскока."},
+            {"phase": "backswing", "score": 7.4, "verdict": "Хорошо", "cue": "Плавная петля."},
+            {"phase": "forward_swing", "score": 7.5, "verdict": "Хорошо", "cue": "Разгон от бёдер."},
+            {"phase": "contact", "score": 7.9, "verdict": "Отлично", "cue": "Контакт перед собой."},
+            {"phase": "follow_through", "score": 7.3, "verdict": "Хорошо", "cue": "Полное завершение."},
+        ],
+    }
+    with _tmp_db(tmp_path):
+        client = TestClient(http_api.create_app(verify_apple=lambda token: token))
+        auth = client.post("/v1/auth/apple", json={"identity_token": "sub-pb"})
+        headers = {"Authorization": "Bearer " + auth.json()["token"]}
+        player_id = auth.json()["player_id"]
+        with_pb = storage.create_review_job(
+            player_id,
+            video_file_id="ios:fh",
+            stroke="forehand",
+            draft_text="Черновик",
+            source_channel=storage.CHANNEL_IOS,
+            phase_breakdown_json=json.dumps(breakdown, ensure_ascii=False),
+        )
+        legacy = storage.create_review_job(
+            player_id,
+            video_file_id="ios:old",
+            stroke="forehand",
+            draft_text="Старый черновик",
+            source_channel=storage.CHANNEL_IOS,
+        )
+        got = client.get(f"/v1/jobs/{with_pb}", headers=headers)
+        assert got.status_code == 200
+        assert got.json()["phase_breakdown"] == breakdown
+        got_legacy = client.get(f"/v1/jobs/{legacy}", headers=headers)
+        assert got_legacy.status_code == 200
+        assert got_legacy.json()["phase_breakdown"] is None
+

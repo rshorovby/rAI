@@ -120,6 +120,7 @@ class PreparedReport:
     focus_checks: Optional[list] = None
     issue_tags: Optional[list] = None
     memory_drill_ids: Optional[list] = None
+    phase_breakdown: Optional[dict] = None
 
 
 def intake_strokes_from_context(video_context: Optional[dict]) -> list:
@@ -225,6 +226,11 @@ def prepare_report(
         intake = intake_strokes_from_context(video_context)
         write_full = stroke if stroke in COVERAGE_SEGMENTS else ""
         write_secondary = []
+    raw_phase_breakdown = None
+    if isinstance(result.raw_json, dict):
+        candidate = result.raw_json.get("phase_breakdown")
+        if isinstance(candidate, dict) and stroke == "forehand":
+            raw_phase_breakdown = candidate
     return PreparedReport(
         text=parsed.text,
         scores=parsed.scores,
@@ -242,6 +248,7 @@ def prepare_report(
         focus_checks=list(parsed.focus_checks or []),
         issue_tags=list(parsed.issue_tags or []),
         memory_drill_ids=_memory_drill_ids(parsed),
+        phase_breakdown=raw_phase_breakdown,
     )
 
 
@@ -371,6 +378,11 @@ def enqueue_review(
         detected_json=json.dumps(prepared.detected_segments or [], ensure_ascii=False),
         intake_strokes_json=json.dumps(
             prepared.intake_strokes or [], ensure_ascii=False
+        ),
+        phase_breakdown_json=(
+            json.dumps(prepared.phase_breakdown, ensure_ascii=False)
+            if prepared.phase_breakdown
+            else ""
         ),
     )
     apply_coverage(player_id, job_id, prepared, look=look)

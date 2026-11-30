@@ -13,6 +13,7 @@
     "issue_tags",
     "drills",
     "next_video",
+    "phase_breakdown",
     "summary"
   ],
   "required": [
@@ -520,6 +521,84 @@
           "footwork",
           "rally"
         ]
+      }
+    },
+    "phase_breakdown": {
+      "type": "object",
+      "nullable": true,
+      "description": "Только когда primary_segment = forehand (обычный форхенд, не резаный). Для всех остальных ударов — null. 6 фаз форхенда с оценками 0-10 и короткими советами на языке игрока.",
+      "propertyOrdering": [
+        "overall_score",
+        "level_label",
+        "fix_first",
+        "phases"
+      ],
+      "required": [
+        "overall_score",
+        "level_label",
+        "fix_first",
+        "phases"
+      ],
+      "properties": {
+        "overall_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "level_label": {
+          "type": "string",
+          "description": "Короткий ярлык уровня 2-4 слова на языке игрока."
+        },
+        "fix_first": {
+          "type": "string",
+          "description": "Главная правка на финальный кадр, 3-6 слов на языке игрока."
+        },
+        "phases": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "propertyOrdering": [
+              "phase",
+              "score",
+              "verdict",
+              "cue"
+            ],
+            "required": [
+              "phase",
+              "score",
+              "verdict",
+              "cue"
+            ],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "ready",
+                  "unit_turn",
+                  "backswing",
+                  "forward_swing",
+                  "contact",
+                  "follow_through"
+                ]
+              },
+              "score": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "verdict": {
+                "type": "string",
+                "description": "Короткая оценка 1-2 слова на языке игрока (например: Отлично, Хорошо, Улучшить)."
+              },
+              "cue": {
+                "type": "string",
+                "description": "Один короткий практический совет для экрана поверх видео, до 80 символов."
+              }
+            }
+          }
+        }
       }
     }
   }

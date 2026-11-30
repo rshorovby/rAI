@@ -91,6 +91,20 @@ Items:
 """
 
 
+FOREHAND_PHASE_BREAKDOWN_RULE = """\
+## PHASE BREAKDOWN JSON (FOREHAND ONLY)
+Fill the `phase_breakdown` object ONLY when `primary_segment` is `forehand` (topspin/flat forehand drive, not a slice). For all other strokes set `phase_breakdown` to null.
+Write all text fields in the player's language.
+- `overall_score`: overall forehand score from 0.0 to 10.0 (one decimal place, aligned with `scores`).
+- `level_label`: 2–4 word level tag (e.g. "Уверенный любитель" / "Strong club player").
+- `fix_first`: the single highest-priority technical cue in 3–6 words.
+- `phases`: exactly 6 items in order (`ready`, `unit_turn`, `backswing`, `forward_swing`, `contact`, `follow_through`), each with:
+  - `score`: 0.0–10.0 (one decimal place)
+  - `verdict`: 1–2 word label (e.g. "Отлично", "Хорошо", "Улучшить" / "Strong", "Good", "Fix")
+  - `cue`: one concise coaching cue under 80 characters that fits on a video overlay.
+"""
+
+
 def _append_forehand_checklist(parts: list[str]) -> None:
     if not forehand_checklist_enabled():
         return
@@ -912,6 +926,7 @@ def _build_system_prompt_v2(
         label_serve_leg_drive=True,
     )
     _append_forehand_checklist(parts)
+    parts.append(FOREHAND_PHASE_BREAKDOWN_RULE.strip())
     _append_backhand_checklist(parts)
     _append_slice_checklist(parts)
     _append_serve_checklist(parts)

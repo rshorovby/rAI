@@ -144,6 +144,15 @@ def _job_json(job: dict) -> dict:
         row = dict(item)
         row["drills"] = drills.cards_for_ids(row.get("drill_ids"), lang)
         findings.append(row)
+    phase_breakdown = None
+    raw_phase = job.get("phase_breakdown_json") or ""
+    if raw_phase:
+        try:
+            loaded = json.loads(raw_phase)
+            if isinstance(loaded, dict):
+                phase_breakdown = loaded
+        except json.JSONDecodeError:
+            phase_breakdown = None
     coach_summary = storage.job_coach_summary(job["id"])
     return {
         "id": job["id"],
@@ -162,6 +171,7 @@ def _job_json(job: dict) -> dict:
         "elaborations": storage.list_job_elaborations(job["id"]),
         "coach_messages_count": coach_summary["count"],
         "last_coach_message_id": coach_summary["last_id"],
+        "phase_breakdown": phase_breakdown,
     }
 
 

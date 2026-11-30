@@ -78,6 +78,14 @@ _ARRAY_KEYS = (
     "drills",
     "detected_segments",
 )
+PHASE_BREAKDOWN_ORDER = (
+    "ready",
+    "unit_turn",
+    "backswing",
+    "forward_swing",
+    "contact",
+    "follow_through",
+)
 
 
 def apply_checks(
@@ -97,6 +105,9 @@ def apply_checks(
             if payload.get(key):
                 notes.append(f"not_tennis: очищен {key}")
                 payload[key] = []
+        if payload.get("phase_breakdown") is not None:
+            notes.append("not_tennis: очищен phase_breakdown")
+            payload["phase_breakdown"] = None
         return blocking, notes, payload
 
     _drop_serve_racket_orientation(payload, notes)
@@ -110,6 +121,7 @@ def apply_checks(
     _focus_checks(payload, downgrade_missing_evidence, notes)
     _axes(payload, notes)
     _catalog(payload, set(drill_ids or []), notes)
+    _phase_breakdown(payload, notes)
     return blocking, notes, payload
 
 
@@ -277,6 +289,68 @@ def _axes(payload: dict, notes: list) -> None:
             continue
         kept.append(item)
     payload["scores"] = kept
+
+
+def _phase_breakdown(payload: dict, notes: list) -> None:
+    raw = payload.get("phase_breakdown")
+    if raw is None:
+        return
+    if payload.get("primary_segment") != "forehand":
+        payload["phase_breakdown"] = None
+        notes.append("phase_breakdown снят: primary_segment != forehand")
+        return
+    if not isinstance(raw, dict):
+        payload["phase_breakdown"] = None
+        notes.append("phase_breakdown снят: не объект")
+        return
+    overall = _bounded_score(raw.get("overall_score"))
+    level_label = str(raw.get("level_label") or "").strip()
+    fix_first = str(raw.get("fix_first") or "").strip()
+    phases_raw = raw.get("phases")
+    if (
+        overall is None
+        or not level_label
+        or not fix_first
+        or not isinstance(phases_raw, list)
+    ):
+        payload["phase_breakdown"] = None
+        notes.append("phase_breakdown снят: пустые поля")
+        return
+    by_phase = {}
+    for item in phases_raw:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("phase") or "").strip()
+        if key not in PHASE_BREAKDOWN_ORDER or key in by_phase:
+            continue
+        score = _bounded_score(item.get("score"))
+        verdict = str(item.get("verdict") or "").strip()
+        cue = str(item.get("cue") or "").strip()
+        if score is None or not verdict or not cue:
+            continue
+        by_phase[key] = {
+            "phase": key,
+            "score": score,
+            "verdict": verdict,
+            "cue": cue,
+        }
+    if len(by_phase) != len(PHASE_BREAKDOWN_ORDER):
+        payload["phase_breakdown"] = None
+        notes.append("phase_breakdown снят: неполный набор из 6 фаз")
+        return
+    payload["phase_breakdown"] = {
+        "overall_score": overall,
+        "level_label": level_label,
+        "fix_first": fix_first,
+        "phases": [by_phase[key] for key in PHASE_BREAKDOWN_ORDER],
+    }
+
+
+def _bounded_score(value) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    clamped = max(0.0, min(10.0, float(value)))
+    return round(clamped, 1)
 
 
 def _catalog(payload: dict, allowed_drills: set, notes: list) -> None:

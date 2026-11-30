@@ -372,3 +372,68 @@ def test_analyze_structured_uses_schema_and_writes_log(tmp_path, monkeypatch):
     )
     assert list(tmp_path.glob("*.json"))
     assert result.run_log["retries"] == 0
+
+
+def _sample_phase_breakdown() -> dict:
+    return {
+        "overall_score": 7.4,
+        "level_label": "Уверенный любитель",
+        "fix_first": "Глубже разворачивать плечи",
+        "phases": [
+            {"phase": "follow_through", "score": 7.2, "verdict": "Хорошо", "cue": "Выводите ракетку вперёд и вверх."},
+            {"phase": "ready", "score": 7.8, "verdict": "Отлично", "cue": "Держите колени согнутыми и лёгкий баланс."},
+            {"phase": "unit_turn", "score": 6.6, "verdict": "Улучшить", "cue": "Поворачивайте плечи до отскока мяча."},
+            {"phase": "backswing", "score": 7.1, "verdict": "Хорошо", "cue": "Сохраняйте плавную петлю без рывка."},
+            {"phase": "forward_swing", "score": 7.3, "verdict": "Хорошо", "cue": "Начинайте разгон от ног и бёдер."},
+            {"phase": "contact", "score": 7.9, "verdict": "Отлично", "cue": "Встречайте мяч перед корпусом."},
+        ],
+    }
+
+
+def test_phase_breakdown_valid_forehand_normalizes_order_and_sdk_schema():
+    schema = build_response_schema(["toss-spot"])
+    sdk = to_sdk_schema(schema)
+    assert sdk is not None
+
+    data = _serve()
+    data["primary_segment"] = "forehand"
+    data["detected_segments"] = ["forehand"]
+    data["scores"] = [{"axis": "contact", "evidence": "00:01.000 контакт", "value": 7}]
+    data["phase_breakdown"] = _sample_phase_breakdown()
+    assert schema_errors(data, schema) == []
+    blocking, notes, checked = apply_checks(data, drill_ids=["toss-spot"])
+    assert blocking == []
+    pb = checked["phase_breakdown"]
+    assert pb is not None
+    assert [item["phase"] for item in pb["phases"]] == [
+        "ready",
+        "unit_turn",
+        "backswing",
+        "forward_swing",
+        "contact",
+        "follow_through",
+    ]
+    assert pb["overall_score"] == 7.4
+
+
+def test_phase_breakdown_dropped_softly_for_non_forehand_or_incomplete():
+    data = _serve()
+    data["primary_segment"] = "serve"
+    data["phase_breakdown"] = _sample_phase_breakdown()
+    blocking, notes, checked = apply_checks(data, drill_ids=["toss-spot"])
+    assert blocking == []
+    assert checked["phase_breakdown"] is None
+    assert any("primary_segment != forehand" in n for n in notes)
+
+    bad = _serve()
+    bad["primary_segment"] = "forehand"
+    bad["detected_segments"] = ["forehand"]
+    bad["scores"] = [{"axis": "contact", "evidence": "00:01.000 контакт", "value": 7}]
+    incomplete = _sample_phase_breakdown()
+    incomplete["phases"] = incomplete["phases"][:4]
+    bad["phase_breakdown"] = incomplete
+    blocking2, notes2, checked2 = apply_checks(bad, drill_ids=["toss-spot"])
+    assert blocking2 == []
+    assert checked2["phase_breakdown"] is None
+    assert any("неполный набор" in n for n in notes2)
+

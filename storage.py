@@ -414,6 +414,7 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         ("review_jobs", "accent_mismatch", "INTEGER NOT NULL DEFAULT 0"),
         ("review_jobs", "detected_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("review_jobs", "intake_strokes_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("review_jobs", "phase_breakdown_json", "TEXT NOT NULL DEFAULT ''"),
         ("players", "ntrp", "REAL"),
         ("players", "ntrp_seed", "REAL"),
         ("players", "ntrp_locked", "INTEGER NOT NULL DEFAULT 0"),
@@ -3266,6 +3267,7 @@ def create_review_job(
     accent_mismatch: bool = False,
     detected_json: str = "[]",
     intake_strokes_json: str = "[]",
+    phase_breakdown_json: str = "",
 ) -> int:
     if source_channel == CHANNEL_TELEGRAM:
         cancel_open_review_jobs(user_id, CHANNEL_TELEGRAM)
@@ -3279,8 +3281,9 @@ def create_review_job(
                 user_id, reviewer_id, created_at, status,
                 video_file_id, video_mime, language_code, draft_text,
                 focus_text, drill_text, drill_id, scores_json, stroke,
-                source_channel, accent_mismatch, detected_json, intake_strokes_json
-            ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_channel, accent_mismatch, detected_json, intake_strokes_json,
+                phase_breakdown_json
+            ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
@@ -3299,6 +3302,7 @@ def create_review_job(
                 1 if accent_mismatch else 0,
                 detected_json or "[]",
                 intake_strokes_json or "[]",
+                phase_breakdown_json or "",
             ),
         )
         conn.commit()
