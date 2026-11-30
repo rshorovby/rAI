@@ -160,7 +160,9 @@ def test_create_job_invokes_after_ios_job_and_deletes_temp(tmp_path):
             headers=headers,
         )
         assert created.status_code == 201
-        assert calls["job_id"] == created.json()["id"]
+        payload = created.json()
+        assert payload["id"] == calls["job_id"]
+        assert payload["stroke"] == "forehand"
         assert calls["player_id"] == res.json()["player_id"]
         assert calls["existed"] is True
 

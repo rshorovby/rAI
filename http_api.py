@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -479,11 +480,20 @@ def create_app(
                     stroke=stroke,
                     source_channel=storage.CHANNEL_IOS,
                 )
-            if after_ios_job is not None:
-                await after_ios_job(job_id, player_id, path)
-                cleaned = True
             job = storage.get_review_job(job_id)
-            return JSONResponse(_job_json(job), status_code=201)
+            background = None
+            if after_ios_job is not None:
+                async def _after_forum() -> None:
+                    try:
+                        await after_ios_job(job_id, player_id, path)
+                    except Exception:
+                        logger.exception("after_ios_job failed job_id=%s", job_id)
+                    finally:
+                        Path(path).unlink(missing_ok=True)
+
+                background = BackgroundTask(_after_forum)
+                cleaned = True
+            return JSONResponse(_job_json(job), status_code=201, background=background)
         finally:
             if not cleaned:
                 Path(path).unlink(missing_ok=True)
