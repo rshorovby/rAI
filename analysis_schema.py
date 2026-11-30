@@ -62,10 +62,12 @@ def build_response_schema(drill_ids: Optional[list] = None) -> dict:
     return schema
 
 
-# Gemini отвечает 400, если в response schema больше ~100 значений enum.
-# Справочник тегов (46) и длинный каталог упражнений в запрос не кладём:
-# их проверяет apply_checks. Короткие enum сегментов и осей остаются.
+# Gemini отвечает 400 ("too many states for serving"), если в response schema
+# длинные enum или числовые/длиновые ограничения (minItems/maxItems/minimum/maximum)
+# поверх вложенных массивов. В запрос к API оставляем структуру, property_ordering
+# и короткие enum; границы и длинные справочники проверяют schema_errors и apply_checks.
 _API_ENUM_LIMIT = 12
+_API_HEAVY_CONSTRAINTS = ("minItems", "maxItems", "minimum", "maximum")
 
 
 def to_sdk_schema(schema: dict):
@@ -73,20 +75,22 @@ def to_sdk_schema(schema: dict):
     from google.genai import types
 
     payload = copy.deepcopy(schema)
-    _strip_long_enums(payload)
+    _strip_api_constraints(payload)
     return types.Schema.model_validate(_rename(payload))
 
 
-def _strip_long_enums(node) -> None:
+def _strip_api_constraints(node) -> None:
     if isinstance(node, dict):
         enum = node.get("enum")
         if isinstance(enum, list) and len(enum) > _API_ENUM_LIMIT:
             node.pop("enum")
+        for key in _API_HEAVY_CONSTRAINTS:
+            node.pop(key, None)
         for value in node.values():
-            _strip_long_enums(value)
+            _strip_api_constraints(value)
     elif isinstance(node, list):
         for value in node:
-            _strip_long_enums(value)
+            _strip_api_constraints(value)
 
 
 def schema_errors(data, schema: Optional[dict] = None) -> list:

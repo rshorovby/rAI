@@ -306,6 +306,8 @@ def test_sdk_schema_keeps_field_order_and_drops_long_enums():
     assert "unit-turn" in local["properties"]["issue_tags"]["items"]["enum"]
     wide = to_sdk_schema(build_response_schema([f"drill-{i}" for i in range(40)]))
     assert wide.properties["drills"].items.enum is None
+    assert wide.properties["findings"].min_items is None
+    assert wide.properties["findings"].max_items is None
 
 
 def test_structured_video_is_8fps_high_resolution():
