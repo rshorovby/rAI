@@ -61,6 +61,8 @@ def test_english_uses_structured_v2():
     assert "Write your entire response in English" in system
     assert "Write tennis terms in English" in system
     assert "phase_breakdown" in system
+    assert "racket_drop" in system
+    assert "unit_turn" in system
     assert "Формат ответа" not in user
     assert "Reply with JSON only" in user
     follow = build_follow_up_system_prompt("ru", stroke="serve")

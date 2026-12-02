@@ -78,7 +78,7 @@ _ARRAY_KEYS = (
     "drills",
     "detected_segments",
 )
-PHASE_BREAKDOWN_ORDER = (
+GROUNDSTROKE_PHASES = (
     "ready",
     "unit_turn",
     "backswing",
@@ -86,6 +86,20 @@ PHASE_BREAKDOWN_ORDER = (
     "contact",
     "follow_through",
 )
+SERVE_PHASES = (
+    "ready",
+    "toss",
+    "trophy",
+    "racket_drop",
+    "contact",
+    "follow_through",
+)
+PHASE_BREAKDOWN_BY_SEGMENT = {
+    "forehand": GROUNDSTROKE_PHASES,
+    "backhand": GROUNDSTROKE_PHASES,
+    "serve": SERVE_PHASES,
+}
+PHASE_BREAKDOWN_ORDER = GROUNDSTROKE_PHASES
 
 
 def apply_checks(
@@ -204,6 +218,31 @@ def _drop_serve_racket_orientation(payload: dict, notes: list) -> None:
             item["evidence"] = redact_racket_orientation(
                 str(item.get("evidence") or ""), serve=True
             )
+    _drop_serve_phase_breakdown_orientation(payload, notes)
+
+
+def _drop_serve_phase_breakdown_orientation(payload: dict, notes: list) -> None:
+    raw = payload.get("phase_breakdown")
+    if not isinstance(raw, dict):
+        return
+    for key in ("level_label", "fix_first"):
+        original = str(raw.get(key) or "")
+        cleaned = redact_racket_orientation(original, serve=True)
+        if cleaned != original:
+            notes.append(f"phase_breakdown.{key}: ориентация ракетки снята")
+            raw[key] = cleaned
+    phases = raw.get("phases")
+    if not isinstance(phases, list):
+        return
+    for item in phases:
+        if not isinstance(item, dict):
+            continue
+        for key in ("verdict", "cue"):
+            original = str(item.get(key) or "")
+            cleaned = redact_racket_orientation(original, serve=True)
+            if cleaned != original:
+                notes.append(f"phase_breakdown.{key}: ориентация ракетки снята")
+                item[key] = cleaned
 
 
 def _without_racket_items(items, fields: tuple, kind: str, notes: list) -> list:
@@ -295,9 +334,10 @@ def _phase_breakdown(payload: dict, notes: list) -> None:
     raw = payload.get("phase_breakdown")
     if raw is None:
         return
-    if payload.get("primary_segment") != "forehand":
+    order = PHASE_BREAKDOWN_BY_SEGMENT.get(payload.get("primary_segment"))
+    if order is None:
         payload["phase_breakdown"] = None
-        notes.append("phase_breakdown снят: primary_segment != forehand")
+        notes.append("phase_breakdown снят: primary_segment без фаз")
         return
     if not isinstance(raw, dict):
         payload["phase_breakdown"] = None
@@ -321,7 +361,7 @@ def _phase_breakdown(payload: dict, notes: list) -> None:
         if not isinstance(item, dict):
             continue
         key = str(item.get("phase") or "").strip()
-        if key not in PHASE_BREAKDOWN_ORDER or key in by_phase:
+        if key not in order or key in by_phase:
             continue
         score = _bounded_score(item.get("score"))
         verdict = str(item.get("verdict") or "").strip()
@@ -334,7 +374,7 @@ def _phase_breakdown(payload: dict, notes: list) -> None:
             "verdict": verdict,
             "cue": cue,
         }
-    if len(by_phase) != len(PHASE_BREAKDOWN_ORDER):
+    if len(by_phase) != len(order):
         payload["phase_breakdown"] = None
         notes.append("phase_breakdown снят: неполный набор из 6 фаз")
         return
@@ -342,7 +382,7 @@ def _phase_breakdown(payload: dict, notes: list) -> None:
         "overall_score": overall,
         "level_label": level_label,
         "fix_first": fix_first,
-        "phases": [by_phase[key] for key in PHASE_BREAKDOWN_ORDER],
+        "phases": [by_phase[key] for key in order],
     }
 
 

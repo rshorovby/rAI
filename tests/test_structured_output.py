@@ -13,7 +13,11 @@ from analysis_schema import (
     schema_errors,
     to_sdk_schema,
 )
-from analyzer import STRUCTURED_TEMPERATURE, STRUCTURED_VIDEO_FPS, _prepare_structured_video
+from analyzer import (
+    STRUCTURED_TEMPERATURE,
+    STRUCTURED_VIDEO_FPS,
+    _prepare_structured_video,
+)
 from focus_strokes import stroke_key
 from pricing import Usage
 from prompts import build_foci_block, build_scores_block
@@ -382,14 +386,99 @@ def _sample_phase_breakdown() -> dict:
         "level_label": "Уверенный любитель",
         "fix_first": "Глубже разворачивать плечи",
         "phases": [
-            {"phase": "follow_through", "score": 7.2, "verdict": "Хорошо", "cue": "Выводите ракетку вперёд и вверх."},
-            {"phase": "ready", "score": 7.8, "verdict": "Отлично", "cue": "Держите колени согнутыми и лёгкий баланс."},
-            {"phase": "unit_turn", "score": 6.6, "verdict": "Улучшить", "cue": "Поворачивайте плечи до отскока мяча."},
-            {"phase": "backswing", "score": 7.1, "verdict": "Хорошо", "cue": "Сохраняйте плавную петлю без рывка."},
-            {"phase": "forward_swing", "score": 7.3, "verdict": "Хорошо", "cue": "Начинайте разгон от ног и бёдер."},
-            {"phase": "contact", "score": 7.9, "verdict": "Отлично", "cue": "Встречайте мяч перед корпусом."},
+            {
+                "phase": "follow_through",
+                "score": 7.2,
+                "verdict": "Хорошо",
+                "cue": "Выводите ракетку вперёд и вверх.",
+            },
+            {
+                "phase": "ready",
+                "score": 7.8,
+                "verdict": "Отлично",
+                "cue": "Держите колени согнутыми и лёгкий баланс.",
+            },
+            {
+                "phase": "unit_turn",
+                "score": 6.6,
+                "verdict": "Улучшить",
+                "cue": "Поворачивайте плечи до отскока мяча.",
+            },
+            {
+                "phase": "backswing",
+                "score": 7.1,
+                "verdict": "Хорошо",
+                "cue": "Сохраняйте плавную петлю без рывка.",
+            },
+            {
+                "phase": "forward_swing",
+                "score": 7.3,
+                "verdict": "Хорошо",
+                "cue": "Начинайте разгон от ног и бёдер.",
+            },
+            {
+                "phase": "contact",
+                "score": 7.9,
+                "verdict": "Отлично",
+                "cue": "Встречайте мяч перед корпусом.",
+            },
         ],
     }
+
+
+def _sample_serve_phase_breakdown() -> dict:
+    return {
+        "overall_score": 7.1,
+        "level_label": "Стабильный клуб",
+        "fix_first": "Выше трофей и сгиб ног",
+        "phases": [
+            {
+                "phase": "follow_through",
+                "score": 7.0,
+                "verdict": "Хорошо",
+                "cue": "Уходите вниз-вперёд в корт.",
+            },
+            {
+                "phase": "ready",
+                "score": 7.4,
+                "verdict": "Хорошо",
+                "cue": "Боком, вес на задней ноге.",
+            },
+            {
+                "phase": "toss",
+                "score": 6.8,
+                "verdict": "Улучшить",
+                "cue": "Отпускайте мяч на уровне глаз.",
+            },
+            {
+                "phase": "trophy",
+                "score": 6.5,
+                "verdict": "Улучшить",
+                "cue": "Наклон плеч и сгиб коленей.",
+            },
+            {
+                "phase": "racket_drop",
+                "score": 7.2,
+                "verdict": "Хорошо",
+                "cue": "Расслабленный сброс за спину.",
+            },
+            {
+                "phase": "contact",
+                "score": 7.6,
+                "verdict": "Отлично",
+                "cue": "Контакт на почти прямой руке.",
+            },
+        ],
+    }
+
+
+def _drive_payload(segment: str, breakdown: dict) -> dict:
+    data = _serve()
+    data["primary_segment"] = segment
+    data["detected_segments"] = [segment]
+    data["scores"] = [{"axis": "contact", "evidence": "00:01.000 контакт", "value": 7}]
+    data["phase_breakdown"] = breakdown
+    return data
 
 
 def test_phase_breakdown_valid_forehand_normalizes_order_and_sdk_schema():
@@ -397,11 +486,7 @@ def test_phase_breakdown_valid_forehand_normalizes_order_and_sdk_schema():
     sdk = to_sdk_schema(schema)
     assert sdk is not None
 
-    data = _serve()
-    data["primary_segment"] = "forehand"
-    data["detected_segments"] = ["forehand"]
-    data["scores"] = [{"axis": "contact", "evidence": "00:01.000 контакт", "value": 7}]
-    data["phase_breakdown"] = _sample_phase_breakdown()
+    data = _drive_payload("forehand", _sample_phase_breakdown())
     assert schema_errors(data, schema) == []
     blocking, notes, checked = apply_checks(data, drill_ids=["toss-spot"])
     assert blocking == []
@@ -418,24 +503,67 @@ def test_phase_breakdown_valid_forehand_normalizes_order_and_sdk_schema():
     assert pb["overall_score"] == 7.4
 
 
-def test_phase_breakdown_dropped_softly_for_non_forehand_or_incomplete():
+def test_phase_breakdown_keeps_backhand_and_serve_orders():
+    _, _, backhand = apply_checks(
+        _drive_payload("backhand", _sample_phase_breakdown()),
+        drill_ids=["toss-spot"],
+    )
+    assert [item["phase"] for item in backhand["phase_breakdown"]["phases"]] == [
+        "ready",
+        "unit_turn",
+        "backswing",
+        "forward_swing",
+        "contact",
+        "follow_through",
+    ]
+
     data = _serve()
-    data["primary_segment"] = "serve"
+    data["phase_breakdown"] = _sample_serve_phase_breakdown()
+    blocking, notes, checked = apply_checks(data, drill_ids=["toss-spot"])
+    assert blocking == []
+    assert [item["phase"] for item in checked["phase_breakdown"]["phases"]] == [
+        "ready",
+        "toss",
+        "trophy",
+        "racket_drop",
+        "contact",
+        "follow_through",
+    ]
+
+
+def test_phase_breakdown_dropped_softly_for_wrong_stroke_or_incomplete():
+    data = _serve()
     data["phase_breakdown"] = _sample_phase_breakdown()
     blocking, notes, checked = apply_checks(data, drill_ids=["toss-spot"])
     assert blocking == []
     assert checked["phase_breakdown"] is None
-    assert any("primary_segment != forehand" in n for n in notes)
+    assert any("неполный набор" in n for n in notes)
 
-    bad = _serve()
-    bad["primary_segment"] = "forehand"
-    bad["detected_segments"] = ["forehand"]
-    bad["scores"] = [{"axis": "contact", "evidence": "00:01.000 контакт", "value": 7}]
-    incomplete = _sample_phase_breakdown()
-    incomplete["phases"] = incomplete["phases"][:4]
-    bad["phase_breakdown"] = incomplete
+    slice_job = _drive_payload("slice", _sample_phase_breakdown())
+    _, notes_slice, checked_slice = apply_checks(slice_job, drill_ids=["toss-spot"])
+    assert checked_slice["phase_breakdown"] is None
+    assert any("primary_segment без фаз" in n for n in notes_slice)
+
+    volley_job = _drive_payload("volley", _sample_phase_breakdown())
+    _, notes_volley, checked_volley = apply_checks(volley_job, drill_ids=["toss-spot"])
+    assert checked_volley["phase_breakdown"] is None
+    assert any("primary_segment без фаз" in n for n in notes_volley)
+
+    bad = _drive_payload("forehand", _sample_phase_breakdown())
+    bad["phase_breakdown"]["phases"] = bad["phase_breakdown"]["phases"][:4]
     blocking2, notes2, checked2 = apply_checks(bad, drill_ids=["toss-spot"])
     assert blocking2 == []
     assert checked2["phase_breakdown"] is None
     assert any("неполный набор" in n for n in notes2)
 
+
+def test_serve_phase_cue_about_grip_drops_the_block():
+    data = _serve()
+    breakdown = _sample_serve_phase_breakdown()
+    breakdown["phases"][4]["cue"] = "Континентальная хватка в трофее."
+    data["phase_breakdown"] = breakdown
+    blocking, notes, checked = apply_checks(data, drill_ids=["toss-spot"])
+    assert blocking == []
+    assert checked["phase_breakdown"] is None
+    assert any("ориентация ракетки снята" in n for n in notes)
+    assert any("неполный набор" in n for n in notes)

@@ -806,7 +806,7 @@ def build_compact_system_prompt(
     language_code: str = "ru",
 ) -> str:
     """Собирает компактный персонализированный system-промпт для structured v2."""
-    from prompts import FOREHAND_PHASE_BREAKDOWN_RULE
+    from prompts import PHASE_BREAKDOWN_RULE
 
     hand = _hand_value(player_profile)
     backhand = _backhand_value(player_profile)
@@ -819,7 +819,7 @@ def build_compact_system_prompt(
         parts.append(profile_block)
 
     parts.append(_general_rules_block(language_code))
-    parts.append(FOREHAND_PHASE_BREAKDOWN_RULE.strip())
+    parts.append(PHASE_BREAKDOWN_RULE.strip())
 
     if not targets:
         parts.append(_general_standard(hand, backhand))

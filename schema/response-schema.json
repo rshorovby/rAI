@@ -526,7 +526,7 @@
     "phase_breakdown": {
       "type": "object",
       "nullable": true,
-      "description": "Только когда primary_segment = forehand (обычный форхенд, не резаный). Для всех остальных ударов — null. 6 фаз форхенда с оценками 0-10 и короткими советами на языке игрока.",
+      "description": "Когда primary_segment = forehand, backhand (кручёный/плоский, не слайс) или serve. Иначе null. 6 фаз с оценками 0-10 и короткими советами на языке игрока.",
       "propertyOrdering": [
         "overall_score",
         "level_label",
@@ -542,7 +542,7 @@
       "properties": {
         "overall_score": {
           "type": "number",
-          "description": "Итоговая оценка форхенда от 0 до 10."
+          "description": "Итоговая оценка удара от 0 до 10."
         },
         "level_label": {
           "type": "string",
@@ -554,7 +554,7 @@
         },
         "phases": {
           "type": "array",
-          "description": "Ровно 6 фаз в порядке: ready, unit_turn, backswing, forward_swing, contact, follow_through.",
+          "description": "Ровно 6 фаз. Форхенд/бэкхенд: ready, unit_turn, backswing, forward_swing, contact, follow_through. Подача: ready, toss, trophy, racket_drop, contact, follow_through.",
           "items": {
             "type": "object",
             "propertyOrdering": [
@@ -572,7 +572,7 @@
             "properties": {
               "phase": {
                 "type": "string",
-                "description": "Код фазы: ready | unit_turn | backswing | forward_swing | contact | follow_through."
+                "description": "Код фазы: ready | unit_turn | backswing | forward_swing | contact | follow_through | toss | trophy | racket_drop."
               },
               "score": {
                 "type": "number",

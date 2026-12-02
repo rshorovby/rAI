@@ -379,9 +379,9 @@ _VALID_PROFILE = {
 def test_put_and_skip_profile(tmp_path):
     with _tmp_db(tmp_path):
         client = _client()
-        token = client.post("/v1/auth/apple", json={"identity_token": "sub-profile"}).json()[
-            "token"
-        ]
+        token = client.post(
+            "/v1/auth/apple", json={"identity_token": "sub-profile"}
+        ).json()["token"]
         headers = {"Authorization": "Bearer " + token}
         bad = client.put("/v1/me/profile", json={"level": "god"}, headers=headers)
         assert bad.status_code == 400
@@ -665,7 +665,9 @@ def test_guest_with_history_does_not_burn_link_code(tmp_path):
             headers={"Authorization": "Bearer " + token},
         )
         assert blocked.status_code == 409
-        apple = client.post("/v1/auth/apple", json={"identity_token": "sub-after-guest"})
+        apple = client.post(
+            "/v1/auth/apple", json={"identity_token": "sub-after-guest"}
+        )
         linked = client.post(
             "/v1/link/telegram",
             json={"code": code},
@@ -742,12 +744,42 @@ def test_job_returns_phase_breakdown_when_stored(tmp_path):
         "level_label": "Уверенный любитель",
         "fix_first": "Раньше начинать поворот плеч",
         "phases": [
-            {"phase": "ready", "score": 7.8, "verdict": "Отлично", "cue": "Лёгкая разножка."},
-            {"phase": "unit_turn", "score": 6.9, "verdict": "Улучшить", "cue": "Плечи до отскока."},
-            {"phase": "backswing", "score": 7.4, "verdict": "Хорошо", "cue": "Плавная петля."},
-            {"phase": "forward_swing", "score": 7.5, "verdict": "Хорошо", "cue": "Разгон от бёдер."},
-            {"phase": "contact", "score": 7.9, "verdict": "Отлично", "cue": "Контакт перед собой."},
-            {"phase": "follow_through", "score": 7.3, "verdict": "Хорошо", "cue": "Полное завершение."},
+            {
+                "phase": "ready",
+                "score": 7.8,
+                "verdict": "Отлично",
+                "cue": "Лёгкая разножка.",
+            },
+            {
+                "phase": "unit_turn",
+                "score": 6.9,
+                "verdict": "Улучшить",
+                "cue": "Плечи до отскока.",
+            },
+            {
+                "phase": "backswing",
+                "score": 7.4,
+                "verdict": "Хорошо",
+                "cue": "Плавная петля.",
+            },
+            {
+                "phase": "forward_swing",
+                "score": 7.5,
+                "verdict": "Хорошо",
+                "cue": "Разгон от бёдер.",
+            },
+            {
+                "phase": "contact",
+                "score": 7.9,
+                "verdict": "Отлично",
+                "cue": "Контакт перед собой.",
+            },
+            {
+                "phase": "follow_through",
+                "score": 7.3,
+                "verdict": "Хорошо",
+                "cue": "Полное завершение.",
+            },
         ],
     }
     with _tmp_db(tmp_path):
@@ -777,3 +809,57 @@ def test_job_returns_phase_breakdown_when_stored(tmp_path):
         assert got_legacy.status_code == 200
         assert got_legacy.json()["phase_breakdown"] is None
 
+        serve_breakdown = {
+            "overall_score": 7.1,
+            "level_label": "Стабильный клуб",
+            "fix_first": "Выше трофей",
+            "phases": [
+                {
+                    "phase": "ready",
+                    "score": 7.4,
+                    "verdict": "Хорошо",
+                    "cue": "Боком к сетке.",
+                },
+                {
+                    "phase": "toss",
+                    "score": 6.8,
+                    "verdict": "Улучшить",
+                    "cue": "Отпускайте на уровне глаз.",
+                },
+                {
+                    "phase": "trophy",
+                    "score": 6.5,
+                    "verdict": "Улучшить",
+                    "cue": "Наклон плеч.",
+                },
+                {
+                    "phase": "racket_drop",
+                    "score": 7.2,
+                    "verdict": "Хорошо",
+                    "cue": "Сброс за спину.",
+                },
+                {
+                    "phase": "contact",
+                    "score": 7.6,
+                    "verdict": "Отлично",
+                    "cue": "Высокий контакт.",
+                },
+                {
+                    "phase": "follow_through",
+                    "score": 7.0,
+                    "verdict": "Хорошо",
+                    "cue": "В корт.",
+                },
+            ],
+        }
+        serve_id = storage.create_review_job(
+            player_id,
+            video_file_id="ios:sv",
+            stroke="serve",
+            draft_text="Подача",
+            source_channel=storage.CHANNEL_IOS,
+            phase_breakdown_json=json.dumps(serve_breakdown, ensure_ascii=False),
+        )
+        got_serve = client.get(f"/v1/jobs/{serve_id}", headers=headers)
+        assert got_serve.status_code == 200
+        assert got_serve.json()["phase_breakdown"] == serve_breakdown
