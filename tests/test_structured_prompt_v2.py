@@ -8,6 +8,7 @@ from prompts import (
     build_analysis_prompt,
     build_follow_up_system_prompt,
     build_system_prompt,
+    use_structured_analysis_v2,
 )
 from stroke_blocks import APPLY_BY_FACT, BLOCKS_DIR, load_stroke_blocks
 from wiki_context import (
@@ -45,12 +46,32 @@ def test_serve_prompt_scopes_out_grip_without_trigger_phrases():
     assert "формат ответа" not in text
 
 
-def test_english_stays_on_the_old_path():
+def test_structured_v2_flag_does_not_depend_on_language():
+    assert use_structured_analysis_v2("ru") is True
+    assert use_structured_analysis_v2("en") is True
+
+
+def test_english_uses_structured_v2():
+    system = build_system_prompt("en", stroke="serve")
+    user = build_analysis_prompt("en", None, {"stroke": "serve", "look": "technique"})
+    assert "Ты AI-ассистент" in system
+    assert "## ПОДАЧА" in system
+    assert "waiter's tray" not in system.lower()
+    assert "Пиши по-русски" not in system
+    assert "Write your entire response in English" in system
+    assert "Write tennis terms in English" in system
+    assert "phase_breakdown" in system
+    assert "Формат ответа" not in user
+    assert "Reply with JSON only" in user
+    follow = build_follow_up_system_prompt("ru", stroke="serve")
+    assert "ОБЩИЕ ПРАВИЛА" not in follow
+
+
+def test_flag_off_keeps_english_on_the_old_path(monkeypatch):
+    monkeypatch.delenv("STRUCTURED_ANALYSIS_V2")
     system = build_system_prompt("en", stroke="serve")
     assert "waiter's tray" in system
     assert "ОБЩИЕ ПРАВИЛА" not in system
-    follow = build_follow_up_system_prompt("ru", stroke="serve")
-    assert "ОБЩИЕ ПРАВИЛА" not in follow
 
 
 def test_flag_off_keeps_the_old_prompt(monkeypatch):

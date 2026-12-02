@@ -30,7 +30,7 @@ from config import (
 )
 from issue_tags import issue_tag_slugs
 from pricing import Usage, cost_for_usage, estimate_cost, usage_from_response
-from prompts import build_system_prompt
+from prompts import build_analysis_prompt, build_system_prompt
 
 FIXTURES = Path(__file__).parent / "fixtures" / "structured"
 
@@ -242,18 +242,62 @@ def test_analyzer_structured_and_chat_use_gemini4_config(tmp_path, monkeypatch):
     assert chat_cfg.thinking_config.thinking_level == types.ThinkingLevel.LOW
 
 
+def test_analyzer_structured_path_runs_for_english(tmp_path, monkeypatch):
+    monkeypatch.setenv("STRUCTURED_ANALYSIS_V2", "1")
+    raw = (FIXTURES / "serve.json").read_text(encoding="utf-8")
+    analyzer = VideoAnalyzer(api_key="x", model="gemini-4-neon")
+    response = MagicMock()
+    response.text = raw
+
+    class Meta:
+        prompt_token_count = 15_000
+        candidates_token_count = 2_000
+        thoughts_token_count = 1_500
+        cached_content_token_count = 0
+
+    response.usage_metadata = Meta()
+
+    with (
+        patch.object(analyzer, "_generate_with_retry", return_value=response) as gen,
+        patch("analyzer.strip_audio_for_upload", return_value=(Path("v.mp4"), None)),
+        patch("analyzer.video_duration_sec", return_value=8),
+        patch("analyzer._prepare_structured_video"),
+        patch.object(
+            analyzer._client.files,
+            "upload",
+            return_value=MagicMock(uri="u", mime_type="video/mp4", name="f"),
+        ),
+        patch.object(analyzer, "_wait_until_active", side_effect=lambda item: item),
+        patch.object(analyzer, "_safe_delete"),
+    ):
+        result = analyzer.analyze(
+            Path("v.mp4"),
+            language_code="en",
+            video_context={"stroke": "forehand"},
+            run_log_dir=tmp_path,
+        )
+
+    assert result.raw_json is not None
+    cfg = gen.call_args.kwargs["config"]
+    assert cfg.response_mime_type == "application/json"
+    assert cfg.response_schema is not None
+    assert "Write your entire response in English" in cfg.system_instruction
+    assert "phase_breakdown" in cfg.system_instruction
+    assert list(tmp_path.glob("*.json"))
+
+
 @pytest.mark.parametrize(
     "stroke,expected_heading,max_chars",
     [
-        ("serve", "## ПОДАЧА", 7_500),
-        ("forehand", "## ФОРХЕНД", 7_500),
-        ("backhand", "## БЭКХЕНД", 7_500),
-        ("slice", "## РЕЗАНЫЙ УДАР (slice)", 7_500),
-        ("volley", "## СЕТКА (volley)", 7_500),
-        ("smash", "## СЕТКА (volley)", 7_500),
-        ("footwork", "## НОГИ (footwork)", 7_000),
-        ("rally", "## РОЗЫГРЫШ (rally)", 9_500),
-        ("general", "## ОБЩИЙ РАЗБОР", 10_000),
+        ("serve", "## ПОДАЧА", 9_000),
+        ("forehand", "## ФОРХЕНД", 9_000),
+        ("backhand", "## БЭКХЕНД", 9_000),
+        ("slice", "## РЕЗАНЫЙ УДАР (slice)", 9_000),
+        ("volley", "## СЕТКА (volley)", 9_000),
+        ("smash", "## СЕТКА (volley)", 9_000),
+        ("footwork", "## НОГИ (footwork)", 8_500),
+        ("rally", "## РОЗЫГРЫШ (rally)", 11_000),
+        ("general", "## ОБЩИЙ РАЗБОР", 11_500),
     ],
 )
 def test_compact_prompt_covers_all_segments_cleanly(
@@ -274,6 +318,8 @@ def test_compact_prompt_covers_all_segments_cleanly(
     )
     assert expected_heading in text
     assert len(text) < max_chars
+    assert "phase_breakdown" in text
+    assert "Write your entire response in Russian" in text
     lowered = text.lower()
     assert "поднос" not in lowered
     assert "waiter" not in lowered
@@ -300,7 +346,7 @@ def test_compact_prompt_personalizes_hand_backhand_injuries_and_junior():
     assert "справа от корпуса" in serve_left
     assert "ПРИОРИТЕТ №1" in serve_left
     assert "болит правое колено" in serve_left
-    assert "forehand" not in serve_left.lower()
+    assert "## ФОРХЕНД" not in serve_left
 
     # Бэкхенд 2H vs 1H
     bh_2h = build_compact_system_prompt(
@@ -374,6 +420,28 @@ def test_compact_prompt_preserves_personal_blocks_and_rollback_flag(monkeypatch)
     assert compact_prompt_v3_enabled() is False
     rolled_back = build_system_prompt("ru", stroke="serve")
     assert "## ФОРХЕНД" in rolled_back
+
+
+def test_english_compact_prompt_uses_player_language(monkeypatch):
+    monkeypatch.setenv("STRUCTURED_ANALYSIS_V2", "1")
+    monkeypatch.setenv("COMPACT_PROMPT_V3", "1")
+    compact = build_compact_system_prompt(
+        player_profile={"hand": "right", "level": "intermediate"},
+        stroke="forehand",
+        language_code="en",
+    )
+    assert "Write your entire response in English" in compact
+    assert "Write tennis terms in English" in compact
+    assert "Пиши по-русски" not in compact
+    assert "phase_breakdown" in compact
+    assert "## ФОРХЕНД" in compact
+
+    system = build_system_prompt("en", stroke="forehand")
+    user = build_analysis_prompt("en", None, {"stroke": "forehand"})
+    assert "Write your entire response in English" in system
+    assert "phase_breakdown" in system
+    assert "Reply with JSON only" in user
+    assert "Формат ответа" not in user
 
 
 def test_all_filtered_issue_tags_belong_to_registry():

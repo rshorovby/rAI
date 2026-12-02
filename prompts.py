@@ -283,11 +283,9 @@ def _append_serve_checklist(parts: list[str]) -> None:
 
 
 def use_structured_analysis_v2(language_code: str) -> bool:
-    """Новый промпт только по-русски и только при включённом флаге."""
-    return (
-        structured_analysis_v2_enabled()
-        and normalize_language_code(language_code) == "ru"
-    )
+    """JSON-разбор при флаге. Язык задаёт тексты игрока, не путь (lock #218)."""
+    del language_code
+    return structured_analysis_v2_enabled()
 
 
 USER_PROMPT_RU = """\
@@ -872,6 +870,7 @@ def _build_system_prompt_v2(
                 stroke=stroke,
                 strokes=strokes,
                 drills_catalog=drills_catalog,
+                language_code=language_code,
             )
         ]
         _append_personal(
@@ -976,10 +975,23 @@ USER_PROMPT_V2_RU = """\
 """
 
 
+USER_PROMPT_V2_EN = """\
+Analyze the attached tennis video and prepare a structured technical report.
+Write as an AI assistant, not as the player's coach. The human coach is in charge; you prepare a draft.
+
+Reply with JSON only, matching the schema. Do not write free text outside JSON.
+
+If the clip has no tennis action or is unsuitable for a review, explain that politely in summary and leave the other arrays empty.
+"""
+
+
 def get_user_prompt_body(language_code: str, structured: bool = False) -> str:
     base = normalize_language_code(language_code)
-    if structured and base == "ru":
-        return USER_PROMPT_V2_RU
+    if structured:
+        if base == "ru":
+            return USER_PROMPT_V2_RU
+        extra = language_instruction(language_code)
+        return f"{USER_PROMPT_V2_EN}\n\n{extra}"
     if base in _USER_PROMPTS:
         return _USER_PROMPTS[base]
     extra = language_instruction(language_code)

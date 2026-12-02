@@ -2,6 +2,7 @@
 
 from typing import Optional
 
+from i18n import language_instruction, normalize_language_code
 from issue_tags import issue_tag_slugs
 
 _LEVEL_TONE_RULES = {
@@ -763,13 +764,13 @@ def build_compact_player_context(profile: Optional[dict]) -> str:
     return "\n".join(lines)
 
 
-_ROLE_BLOCK = """\
+_ROLE_CORE = """\
 Ты AI-ассистент по технике тенниса. Главный — штатный тренер-человек; \
 ты готовишь технический черновик, который тренер может одобрить, переписать или проигнорировать. \
 Никогда не пиши от лица тренера («как твой тренер», «на моей тренировке», «я как тренер») \
-и не создавай впечатление, что отвечает человек. Пиши по-русски, конкретно и без воды."""
+и не создавай впечатление, что отвечает человек. Пиши конкретно и без воды."""
 
-_GENERAL_RULES_BLOCK = """\
+_GENERAL_RULES_CORE = """\
 ## ОБЩИЕ ПРАВИЛА
 - Сначала опиши фазы движения по факту (`observations`), потом делай выводы и оценки.
 - Таймкоды строго `mm:ss.mmm` с шагом 0.125 с (видео 8 fps, например `00:03.625`); целые секунды без миллисекунд не используй. В `remarks.t` указывай окно показа `mm:ss.mmm-mm:ss.mmm` (1–4 с, чаще 2–3 с), чтобы в замедленный клип попали и причина, и результат.
@@ -780,7 +781,20 @@ _GENERAL_RULES_BLOCK = """\
 - Абсолютная шкала оценок 0–10 (не относительно уровня): 2–3 базовые ошибки; 4–5 рабочий удар с системной ошибкой; 6–7 уверенный сильный любитель с точечными недочётами; 8–9 почти без ошибок; 10 уровень профи. Невидимые оси = `null`. Изменение >1 балла относительно прошлых сессий объясняй по видео.
 - Выбор игрока — ориентир, а не истина. Если на видео явно другой удар или формат — поставь `mismatch_with_player_choice: true` и разбери фактический удар.
 - Видео без тенниса: `visible_content: "not_tennis"`, `primary_segment: "none"`, `angles: []`, `stroke_repetitions: 0`, `mismatch_with_player_choice: false`, `level_estimate: "unknown"`, пустые массивы и пустой `focus`, вежливое объяснение в `summary`, фраза что снять вместо этого в `next_video`.
-- В тексте для игрока запрещены английские служебные слаги, ссылки в двойных квадратных скобках, названия источников/авторов и внутренние метки. Термины пиши по-русски."""
+- В тексте для игрока запрещены английские служебные слаги, ссылки в двойных квадратных скобках, названия источников/авторов и внутренние метки."""
+
+
+def _role_block(language_code: str) -> str:
+    return _ROLE_CORE + " " + language_instruction(language_code)
+
+
+def _general_rules_block(language_code: str) -> str:
+    terms = (
+        "Термины пиши по-русски."
+        if normalize_language_code(language_code) == "ru"
+        else "Write tennis terms in English."
+    )
+    return _GENERAL_RULES_CORE + " " + terms
 
 
 def build_compact_system_prompt(
@@ -789,19 +803,23 @@ def build_compact_system_prompt(
     stroke: Optional[str] = None,
     strokes: Optional[list] = None,
     drills_catalog: Optional[str] = None,
+    language_code: str = "ru",
 ) -> str:
     """Собирает компактный персонализированный system-промпт для structured v2."""
+    from prompts import FOREHAND_PHASE_BREAKDOWN_RULE
+
     hand = _hand_value(player_profile)
     backhand = _backhand_value(player_profile)
     targets = _resolve_target_strokes(stroke, strokes)
 
-    parts = [_ROLE_BLOCK]
+    parts = [_role_block(language_code)]
 
     profile_block = build_compact_player_context(player_profile)
     if profile_block:
         parts.append(profile_block)
 
-    parts.append(_GENERAL_RULES_BLOCK)
+    parts.append(_general_rules_block(language_code))
+    parts.append(FOREHAND_PHASE_BREAKDOWN_RULE.strip())
 
     if not targets:
         parts.append(_general_standard(hand, backhand))
