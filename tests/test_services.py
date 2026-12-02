@@ -77,6 +77,65 @@ def test_prepare_and_enqueue_review(tmp_path):
         assert job["video_file_id"] == "fid"
 
 
+def _phase_breakdown(phases: tuple) -> dict:
+    return {
+        "overall_score": 7.4,
+        "level_label": "Club",
+        "fix_first": "Turn earlier",
+        "phases": [
+            {
+                "phase": name,
+                "score": 7.0,
+                "verdict": "Good",
+                "cue": f"{name} cue.",
+            }
+            for name in phases
+        ],
+    }
+
+
+def test_prepare_report_keeps_phase_breakdown_for_drive_and_serve():
+    ground = _phase_breakdown(
+        (
+            "ready",
+            "unit_turn",
+            "backswing",
+            "forward_swing",
+            "contact",
+            "follow_through",
+        )
+    )
+    serve = _phase_breakdown(
+        ("ready", "toss", "trophy", "racket_drop", "contact", "follow_through")
+    )
+    for stroke, breakdown in (
+        ("forehand", ground),
+        ("backhand", ground),
+        ("serve", serve),
+    ):
+        prepared = services.prepare_report(
+            AnalysisResult(
+                text="## Краткое резюме\nok\n",
+                usage=Usage(),
+                model="m",
+                raw_json={"phase_breakdown": breakdown},
+            ),
+            {"stroke": stroke},
+        )
+        assert prepared.phase_breakdown == breakdown
+
+    volley = services.prepare_report(
+        AnalysisResult(
+            text="## Краткое резюме\nok\n",
+            usage=Usage(),
+            model="m",
+            raw_json={"phase_breakdown": ground},
+        ),
+        {"stroke": "volley"},
+    )
+    assert volley.phase_breakdown is None
+
+
 def test_get_plan_delegates(tmp_path):
     with _tmp_db(tmp_path):
         plan = services.get_plan(1)

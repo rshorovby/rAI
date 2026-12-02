@@ -9,7 +9,7 @@ from typing import Optional
 import billing
 import drills
 import storage
-from analysis_checks import racket_orientation_leak
+from analysis_checks import PHASE_BREAKDOWN_BY_SEGMENT, racket_orientation_leak
 from analyzer import AnalysisResult, VideoAnalyzer
 from focus_strokes import stroke_key
 from report_parser import SEGMENT_KEYS, SKILL_KEYS, parse_report
@@ -229,7 +229,7 @@ def prepare_report(
     raw_phase_breakdown = None
     if isinstance(result.raw_json, dict):
         candidate = result.raw_json.get("phase_breakdown")
-        if isinstance(candidate, dict) and stroke == "forehand":
+        if isinstance(candidate, dict) and stroke in PHASE_BREAKDOWN_BY_SEGMENT:
             raw_phase_breakdown = candidate
     return PreparedReport(
         text=parsed.text,
