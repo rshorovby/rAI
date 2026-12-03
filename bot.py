@@ -17,7 +17,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, ChatType, ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, Forbidden, RetryAfter
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -1445,6 +1445,226 @@ async def handle_broadcast_callback(
     )
 
 
+FEEDBACK_SURVEY_DRAFT_KEY = "feedback_survey_draft"
+_feedback_survey_lock = asyncio.Lock()
+
+
+def _feedback_survey_usage() -> str:
+    return (
+        "Опрос обратной связи (оценка → подписка → текст/голос):\n"
+        "/feedback_survey me — отправить себе для теста\n"
+        "/feedback_survey <id> — одному пользователю (telegram id или player id)\n"
+        "/feedback_survey active — активным (≥1 разбор), кто ещё не получал\n"
+        "/feedback_survey all — всем с Telegram, кто ещё не получал\n"
+        "/feedback_survey stats — сводка ответов"
+    )
+
+
+def _feedback_survey_confirm_keyboard(single: bool = False) -> InlineKeyboardMarkup:
+    if single:
+        return InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton("Отправить", callback_data="fs:send"),
+                    InlineKeyboardButton("Отмена", callback_data="fs:cancel"),
+                ]
+            ]
+        )
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Отправить всем", callback_data="fs:send"),
+                InlineKeyboardButton("Себе (тест)", callback_data="fs:me"),
+            ],
+            [InlineKeyboardButton("Отмена", callback_data="fs:cancel")],
+        ]
+    )
+
+
+async def feedback_survey_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Админ: /feedback_survey [me|<id>|active|all|stats]."""
+    denied = _admin_gate(update, context)
+    if denied:
+        await update.message.reply_text(denied)
+        return
+    if update.message.chat.type != ChatType.PRIVATE:
+        await update.message.reply_text("Команда запускается в личном чате с ботом.")
+        return
+
+    raw_args = list(context.args or [])
+    if not raw_args or len(raw_args) != 1:
+        await update.message.reply_text(_feedback_survey_usage())
+        return
+
+    mode = raw_args[0].strip().lower()
+    if mode == "stats":
+        stats = await asyncio.to_thread(storage.get_feedback_survey_stats)
+        await update.message.reply_text(survey.format_feedback_stats(stats, "ru"))
+        return
+
+    settings: Settings = context.application.bot_data.get("settings")
+    if mode == "me":
+        player_id = await _touch_user(update, context) or update.message.from_user.id
+        lang = _lang_from_update(update, context)
+        outcome = await _send_survey_outcome(
+            context.bot,
+            player_id,
+            lang,
+            survey.SURVEY_TYPE_FEEDBACK,
+            source="admin_self",
+            settings=settings,
+            chat_id=update.message.from_user.id,
+        )
+        if outcome == "sent":
+            await update.message.reply_text("Тестовый опрос отправлен тебе выше.")
+        else:
+            await update.message.reply_text("Не удалось отправить тестовый опрос.")
+        return
+
+    if mode in ("active", "all"):
+        active_only = mode == "active"
+        targets = await asyncio.to_thread(
+            storage.list_feedback_survey_targets, active_only=active_only
+        )
+        if not targets:
+            await update.message.reply_text(
+                "Нет новых получателей: всем в этом сегменте опрос уже отправлялся."
+            )
+            return
+        context.user_data[FEEDBACK_SURVEY_DRAFT_KEY] = {
+            "mode": mode,
+            "active_only": active_only,
+        }
+        seg = "активные (≥1 разбор)" if active_only else "все с Telegram"
+        await update.message.reply_text(
+            f"Сегмент: {seg}.\n"
+            f"Новых получателей: {len(targets)} "
+            "(тем, кто уже получал, повторно не придёт).\n\n"
+            "Отправить опрос обратной связи?",
+            reply_markup=_feedback_survey_confirm_keyboard(single=False),
+        )
+        return
+
+    if not mode.isdigit():
+        await update.message.reply_text(_feedback_survey_usage())
+        return
+
+    recipient = await asyncio.to_thread(storage.resolve_survey_recipient, int(mode))
+    if not recipient:
+        await update.message.reply_text(
+            f"У id {mode} нет Telegram — отправить опрос нельзя."
+        )
+        return
+
+    context.user_data[FEEDBACK_SURVEY_DRAFT_KEY] = {
+        "mode": "single",
+        "recipient": recipient,
+    }
+    who = broadcast.recipient_line(recipient)
+    await update.message.reply_text(
+        f"Получатель: {who}.\nОтправить опрос обратной связи?",
+        reply_markup=_feedback_survey_confirm_keyboard(single=True),
+    )
+
+
+async def handle_feedback_survey_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+    if not _is_admin_id(context, query.from_user.id):
+        return
+
+    action = (query.data or "").split(":", 1)[-1]
+    draft = context.user_data.get(FEEDBACK_SURVEY_DRAFT_KEY)
+    if action == "cancel":
+        if not draft or draft.get("sending"):
+            return
+        context.user_data.pop(FEEDBACK_SURVEY_DRAFT_KEY, None)
+        await query.edit_message_text("Отправка опроса отменена.")
+        return
+    if not draft or draft.get("sending") or _feedback_survey_lock.locked():
+        return
+
+    settings: Settings = context.application.bot_data.get("settings")
+    if action == "me":
+        player_id = await _touch_user(update, context) or query.from_user.id
+        lang = _lang_from_update(update, context)
+        outcome = await _send_survey_outcome(
+            context.bot,
+            player_id,
+            lang,
+            survey.SURVEY_TYPE_FEEDBACK,
+            source="admin_self",
+            settings=settings,
+            chat_id=query.from_user.id,
+        )
+        if outcome == "sent":
+            await query.message.reply_text(
+                "Тестовый опрос отправлен тебе. Кнопки выше всё ещё работают."
+            )
+        else:
+            await query.message.reply_text("Не удалось отправить тестовый опрос.")
+        return
+
+    if action != "send":
+        return
+
+    draft["sending"] = True
+    await query.edit_message_text("Отправляю опрос…")
+
+    mode = draft.get("mode")
+    if mode == "single":
+        rec = draft["recipient"]
+        targets = [rec]
+        source = "admin_single"
+    else:
+        active_only = bool(draft.get("active_only"))
+        targets = await asyncio.to_thread(
+            storage.list_feedback_survey_targets, active_only=active_only
+        )
+        source = "admin_active" if active_only else "admin_all"
+
+    sent = blocked = failed = 0
+    try:
+        async with _feedback_survey_lock:
+            for item in targets:
+                outcome = await _send_survey_outcome(
+                    context.bot,
+                    int(item["player_id"]),
+                    item.get("lang") or "ru",
+                    survey.SURVEY_TYPE_FEEDBACK,
+                    source=source,
+                    settings=settings,
+                    chat_id=int(item["chat_id"]),
+                )
+                if outcome == "sent":
+                    sent += 1
+                elif outcome == "blocked":
+                    blocked += 1
+                else:
+                    failed += 1
+                if len(targets) > 1:
+                    await asyncio.sleep(broadcast.SEND_PAUSE_SEC)
+    except Exception:
+        draft["sending"] = False
+        logger.exception("Рассылка опроса прервалась")
+        await query.edit_message_text("Отправка опроса прервалась с ошибкой.")
+        return
+
+    context.user_data.pop(FEEDBACK_SURVEY_DRAFT_KEY, None)
+    await query.edit_message_text(
+        "Отправка опроса завершена.\n"
+        f"Отправлено: {sent}\n"
+        f"Заблокировали бота: {blocked}\n"
+        f"Не доставлено: {failed}"
+    )
+
+
 async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Админ: /grant <user_id> [months] — выдать Pro."""
     denied = _admin_gate(update, context)
@@ -1946,7 +2166,62 @@ def _persist_dialog_state(user_data: dict) -> None:
     _persist_session(user_data)
 
 
-async def _send_survey(
+def _get_survey_session(user_data: dict, user_id: int) -> dict:
+    """Возвращает сессию, при необходимости подтягивая свежий опрос из БД."""
+    session = _get_session(user_data)
+    if survey.get_survey_state(session):
+        return session
+    loaded = storage.load_active_session(user_id)
+    if loaded and survey.get_survey_state(loaded):
+        session[survey.SURVEY_STATE_KEY] = loaded[survey.SURVEY_STATE_KEY]
+        user_data[SESSION_KEY] = session
+    return session
+
+
+async def _clear_survey_markup(bot, survey_state: dict) -> None:
+    chat_id = survey_state.get("chat_id")
+    message_id = survey_state.get("message_id")
+    if not chat_id or not message_id:
+        return
+    try:
+        await bot.edit_message_reply_markup(
+            chat_id=int(chat_id),
+            message_id=int(message_id),
+            reply_markup=None,
+        )
+    except BadRequest:
+        pass
+    except Exception:
+        logger.debug("Не удалось убрать клавиатуру опроса", exc_info=True)
+
+
+async def _edit_or_send_survey_step(
+    query,
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    reply_markup: InlineKeyboardMarkup,
+) -> Optional[object]:
+    try:
+        return await query.edit_message_text(
+            text=text,
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=reply_markup,
+        )
+    except BadRequest:
+        try:
+            return await query.edit_message_text(
+                text=text,
+                reply_markup=reply_markup,
+            )
+        except BadRequest:
+            return await context.bot.send_message(
+                chat_id=query.message.chat_id,
+                text=text,
+                reply_markup=reply_markup,
+            )
+
+
+async def _send_survey_outcome(
     bot,
     user_id: int,
     lang: str,
@@ -1954,7 +2229,8 @@ async def _send_survey(
     *,
     source: str = "auto",
     settings: Optional[Settings] = None,
-) -> bool:
+    chat_id: Optional[int] = None,
+) -> str:
     session_payload = (
         await asyncio.to_thread(storage.load_active_session, user_id) or {}
     )
@@ -1962,36 +2238,69 @@ async def _send_survey(
         "type": survey_type,
         "selected": [],
         "source": source,
-        "step": survey.STEP_SELECT,
+        "step": survey.initial_step_for(survey_type),
     }
     survey.set_survey_state(session_payload, survey_state)
     await asyncio.to_thread(storage.save_active_session, user_id, session_payload)
 
     intro_key = survey.intro_key_for(survey_type)
-    chat_id = _player_chat_id(user_id)
-    if chat_id is None:
+    target_chat = int(chat_id) if chat_id is not None else _player_chat_id(user_id)
+    if target_chat is None:
         logger.warning("survey: нет telegram identity player_id=%s", user_id)
-        return False
-    try:
-        msg = await bot.send_message(
-            chat_id=chat_id,
-            text=t(lang, intro_key),
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=survey.build_survey_keyboard(lang, survey_type, set()),
-        )
-    except BadRequest:
-        msg = await bot.send_message(
-            chat_id=chat_id,
-            text=t(lang, intro_key),
-            reply_markup=survey.build_survey_keyboard(lang, survey_type, set()),
-        )
-    except Exception:
-        logger.exception(
-            "Не удалось отправить опрос user_id=%s type=%s", user_id, survey_type
-        )
+        return "failed"
+
+    markup = survey.build_survey_keyboard(lang, survey_type, set())
+    msg = None
+    retried = False
+    while True:
+        try:
+            msg = await bot.send_message(
+                chat_id=target_chat,
+                text=t(lang, intro_key),
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=markup,
+            )
+            break
+        except RetryAfter as exc:
+            if retried:
+                outcome = "failed"
+                break
+            retried = True
+            await asyncio.sleep(float(exc.retry_after) + 0.5)
+        except Forbidden:
+            outcome = "blocked"
+            break
+        except BadRequest as exc:
+            lowered = str(exc).lower()
+            if "chat not found" in lowered or "user is deactivated" in lowered:
+                outcome = "blocked"
+                break
+            try:
+                msg = await bot.send_message(
+                    chat_id=target_chat,
+                    text=t(lang, intro_key),
+                    reply_markup=markup,
+                )
+                break
+            except Exception:
+                logger.exception(
+                    "Не удалось отправить опрос user_id=%s type=%s",
+                    user_id,
+                    survey_type,
+                )
+                outcome = "failed"
+                break
+        except Exception:
+            logger.exception(
+                "Не удалось отправить опрос user_id=%s type=%s", user_id, survey_type
+            )
+            outcome = "failed"
+            break
+
+    if msg is None:
         survey.set_survey_state(session_payload, None)
         await asyncio.to_thread(storage.save_active_session, user_id, session_payload)
-        return False
+        return outcome
 
     survey_state["message_id"] = msg.message_id
     survey_state["chat_id"] = msg.chat_id
@@ -2012,7 +2321,27 @@ async def _send_survey(
             user_id,
             cabinet.format_survey_sent(user_id, survey_type=survey_type, source=source),
         )
-    return True
+    return "sent"
+
+
+async def _send_survey(
+    bot,
+    user_id: int,
+    lang: str,
+    survey_type: str,
+    *,
+    source: str = "auto",
+    settings: Optional[Settings] = None,
+) -> bool:
+    outcome = await _send_survey_outcome(
+        bot,
+        user_id,
+        lang,
+        survey_type,
+        source=source,
+        settings=settings,
+    )
+    return outcome == "sent"
 
 
 async def _send_no_video_survey(
@@ -2040,6 +2369,11 @@ async def _complete_survey(
     survey_state: dict,
     selected: list[str],
     other_text: str = "",
+    *,
+    first_name: str = "",
+    username: str = "",
+    voice_from_chat_id: Optional[int] = None,
+    voice_message_id: Optional[int] = None,
 ) -> None:
     survey_type = survey_state.get("type") or survey.SURVEY_TYPE_NO_VIDEO
     source = survey_state.get("source") or "auto"
@@ -2056,18 +2390,53 @@ async def _complete_survey(
 
     session_payload = _get_session(context.user_data)
     survey.set_survey_state(session_payload, None)
+    context.user_data["user_id"] = user_id
     _persist_session(context.user_data)
 
+    report = cabinet.format_survey_response(
+        user_id,
+        summary,
+        survey_type=survey_type,
+        source=source,
+        first_name=first_name,
+        username=username,
+    )
     settings: Settings = context.application.bot_data.get("settings")
     if settings and settings.coach_forum_chat_id:
         await cabinet.notify(
             context.bot,
             settings.coach_forum_chat_id,
             user_id,
-            cabinet.format_survey_response(
-                user_id, summary, survey_type=survey_type, source=source
-            ),
+            report,
+            first_name=first_name,
+            username=username,
         )
+        if voice_from_chat_id is not None and voice_message_id is not None:
+            await cabinet.copy_message_to_topic(
+                context.bot,
+                settings.coach_forum_chat_id,
+                user_id,
+                voice_from_chat_id,
+                voice_message_id,
+                first_name=first_name,
+                username=username,
+            )
+
+    if survey.is_feedback_survey(survey_type):
+        admin_ids = context.application.bot_data.get("admin_user_ids") or ()
+        for admin_id in admin_ids:
+            try:
+                await context.bot.send_message(chat_id=int(admin_id), text=report)
+                if voice_from_chat_id is not None and voice_message_id is not None:
+                    await context.bot.copy_message(
+                        chat_id=int(admin_id),
+                        from_chat_id=int(voice_from_chat_id),
+                        message_id=int(voice_message_id),
+                    )
+            except Exception:
+                logger.exception(
+                    "Не удалось отправить фидбэк админу admin_id=%s", admin_id
+                )
 
     thanks_key = survey.thanks_key_for(survey_type)
     chat_id = _player_chat_id(user_id)
@@ -2081,11 +2450,10 @@ async def handle_survey(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     lang = _lang_from_update(update, context)
-    user_id = query.from_user.id
-    context.user_data["user_id"] = user_id
-    await _touch_user(update, context)
+    player_id = await _touch_user(update, context) or query.from_user.id
+    context.user_data["user_id"] = player_id
 
-    session = _get_session(context.user_data)
+    session = _get_survey_session(context.user_data, player_id)
     survey_state = survey.get_survey_state(session)
     if not survey_state or not survey_state.get("type"):
         await query.answer()
@@ -2093,6 +2461,112 @@ async def handle_survey(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     survey_type = survey_state["type"]
     action = query.data.removeprefix("sv:")
+    first_name = getattr(query.from_user, "first_name", "") or ""
+    username = getattr(query.from_user, "username", "") or ""
+
+    if survey.is_feedback_survey(survey_type):
+        step = survey_state.get("step") or survey.STEP_RATING
+        if action.startswith("r:"):
+            if step != survey.STEP_RATING:
+                await query.answer()
+                return
+            rating = action.removeprefix("r:")
+            if rating not in survey.FEEDBACK_RATING_KEYS:
+                await query.answer()
+                return
+            survey_state["rating"] = rating
+            survey_state["selected"] = []
+            survey_state["step"] = survey.STEP_SUBSCRIPTION
+            survey.set_survey_state(session, survey_state)
+            _persist_session(context.user_data)
+            await query.answer()
+            msg = await _edit_or_send_survey_step(
+                query,
+                context,
+                t(lang, "survey_fb_sub_prompt"),
+                survey.build_feedback_sub_keyboard(lang, set()),
+            )
+            if msg and hasattr(msg, "message_id"):
+                survey_state["message_id"] = msg.message_id
+                survey_state["chat_id"] = msg.chat_id
+                survey.set_survey_state(session, survey_state)
+                _persist_session(context.user_data)
+            return
+
+        if action.startswith("t:"):
+            if step != survey.STEP_SUBSCRIPTION:
+                await query.answer()
+                return
+            key = action.removeprefix("t:")
+            if key not in survey.FEEDBACK_SUB_KEYS:
+                await query.answer()
+                return
+            selected = survey.toggle_feedback_sub(
+                set(survey_state.get("selected") or []), key
+            )
+            survey_state["selected"] = sorted(selected)
+            survey.set_survey_state(session, survey_state)
+            _persist_session(context.user_data)
+            await query.answer()
+            try:
+                await query.edit_message_reply_markup(
+                    reply_markup=survey.build_feedback_sub_keyboard(lang, selected)
+                )
+            except BadRequest:
+                pass
+            return
+
+        if action == "done":
+            if step != survey.STEP_SUBSCRIPTION:
+                await query.answer()
+                return
+            selected = set(survey_state.get("selected") or [])
+            if not selected:
+                await query.answer(t(lang, "survey_pick_one"), show_alert=True)
+                return
+            survey_state["step"] = survey.STEP_FEEDBACK_OPEN
+            survey_state["selected"] = sorted(selected)
+            survey.set_survey_state(session, survey_state)
+            _persist_session(context.user_data)
+            await query.answer()
+            msg = await _edit_or_send_survey_step(
+                query,
+                context,
+                t(lang, "survey_fb_open_prompt"),
+                survey.build_feedback_open_keyboard(lang),
+            )
+            if msg and hasattr(msg, "message_id"):
+                survey_state["message_id"] = msg.message_id
+                survey_state["chat_id"] = msg.chat_id
+                survey.set_survey_state(session, survey_state)
+                _persist_session(context.user_data)
+            return
+
+        if action == "skip":
+            if step != survey.STEP_FEEDBACK_OPEN:
+                await query.answer()
+                return
+            await query.answer()
+            await _clear_survey_markup(context.bot, survey_state)
+            encoded = survey.encode_feedback_selected(
+                survey_state.get("rating") or "",
+                list(survey_state.get("selected") or []),
+            )
+            await _complete_survey(
+                context,
+                player_id,
+                lang,
+                survey_state,
+                encoded,
+                other_text="",
+                first_name=first_name,
+                username=username,
+            )
+            return
+
+        await query.answer()
+        return
+
     selected = set(survey_state.get("selected") or [])
     valid_keys = survey.option_keys_for(survey_type)
 
@@ -2140,33 +2614,93 @@ async def handle_survey(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     await _complete_survey(
         context,
-        user_id,
+        player_id,
         lang,
         survey_state,
         sorted(selected),
+        first_name=first_name,
+        username=username,
     )
 
 
 async def _handle_survey_other_text(
     update: Update, context: ContextTypes.DEFAULT_TYPE, user_text: str
 ) -> bool:
-    session = _get_session(context.user_data)
+    if user_text in _MENU_HANDLERS:
+        return False
+    player_id = context.user_data.get("user_id") or update.message.from_user.id
+    session = _get_survey_session(context.user_data, int(player_id))
     survey_state = survey.get_survey_state(session)
-    if not survey_state or survey_state.get("step") != survey.STEP_OTHER_TEXT:
+    if not survey_state:
+        return False
+
+    step = survey_state.get("step")
+    if step not in (survey.STEP_OTHER_TEXT, survey.STEP_FEEDBACK_OPEN):
         return False
 
     lang = _lang_from_update(update, context)
-    user_id = update.message.from_user.id
-    selected = list(survey_state.get("selected") or [])
+    first_name = getattr(update.message.from_user, "first_name", "") or ""
+    username = getattr(update.message.from_user, "username", "") or ""
+    if step == survey.STEP_FEEDBACK_OPEN:
+        await _clear_survey_markup(context.bot, survey_state)
+        selected = survey.encode_feedback_selected(
+            survey_state.get("rating") or "",
+            list(survey_state.get("selected") or []),
+        )
+    else:
+        selected = list(survey_state.get("selected") or [])
     await _complete_survey(
         context,
-        user_id,
+        int(player_id),
         lang,
         survey_state,
         selected,
         other_text=user_text.strip(),
+        first_name=first_name,
+        username=username,
     )
     return True
+
+
+async def handle_voice_or_audio(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    message = update.message
+    if not message:
+        return
+    if await _handle_coach_forum_message(update, context):
+        return
+
+    lang = _lang_from_update(update, context)
+    player_id = await _touch_user(update, context) or message.from_user.id
+    session = _get_survey_session(context.user_data, int(player_id))
+    survey_state = survey.get_survey_state(session)
+    if not survey_state or not survey.is_survey_open_pending(session):
+        await message.reply_text(t(lang, "unsupported"))
+        return
+
+    await _clear_survey_markup(context.bot, survey_state)
+    selected = survey.encode_feedback_selected(
+        survey_state.get("rating") or "",
+        list(survey_state.get("selected") or []),
+    )
+    caption = (message.caption or "").strip()
+    marker = "🎙 [Голосовое сообщение]" if message.voice else "🎵 [Аудио]"
+    comment = f"{marker} {caption}" if caption else marker
+    first_name = getattr(message.from_user, "first_name", "") or ""
+    username = getattr(message.from_user, "username", "") or ""
+    await _complete_survey(
+        context,
+        int(player_id),
+        lang,
+        survey_state,
+        selected,
+        other_text=comment,
+        first_name=first_name,
+        username=username,
+        voice_from_chat_id=message.chat_id,
+        voice_message_id=message.message_id,
+    )
 
 
 async def handle_dialog(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2776,7 +3310,13 @@ async def _send_cabinet_draft_parts(
                 if clip is not None:
                     clips.append(clip)
                     if await _send_slowmo_caption(
-                        bot, chat_id, thread_id, clip, part["text"], window, job_id=job_id
+                        bot,
+                        chat_id,
+                        thread_id,
+                        clip,
+                        part["text"],
+                        window,
+                        job_id=job_id,
                     ):
                         continue
             for chunk in _split_message(part["text"]):
@@ -4486,7 +5026,9 @@ async def _save_coach_message_to_job(
         if not isinstance(file_id, str) or not file_id.strip():
             return False, True
         duration_raw = getattr(media, "duration", 0)
-        duration_hint = int(duration_raw) if isinstance(duration_raw, (int, float)) else 0
+        duration_hint = (
+            int(duration_raw) if isinstance(duration_raw, (int, float)) else 0
+        )
         caption = message.caption.strip() if isinstance(message.caption, str) else ""
         suffix = ".ogg" if message.voice is not None else ".audio"
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
@@ -5517,7 +6059,11 @@ def build_application(settings: Settings) -> Application:
     app.add_handler(CommandHandler("set_trainer", set_trainer_command))
     app.add_handler(CommandHandler("followup", followup_scope_command))
     app.add_handler(CommandHandler("broadcast", broadcast_command))
+    app.add_handler(CommandHandler("feedback_survey", feedback_survey_command))
     app.add_handler(CallbackQueryHandler(handle_broadcast_callback, pattern=r"^bc:"))
+    app.add_handler(
+        CallbackQueryHandler(handle_feedback_survey_callback, pattern=r"^fs:")
+    )
     app.add_handler(CallbackQueryHandler(handle_feedback, pattern=r"^fb:"))
     app.add_handler(CallbackQueryHandler(handle_practice, pattern=r"^p:"))
     app.add_handler(CallbackQueryHandler(handle_review_callback, pattern=r"^rv"))
@@ -5532,6 +6078,9 @@ def build_application(settings: Settings) -> Application:
         MessageHandler(filters.SUCCESSFUL_PAYMENT, handle_successful_payment)
     )
     app.add_handler(MessageHandler(filters.VIDEO | filters.VIDEO_NOTE, handle_video))
+    app.add_handler(
+        MessageHandler(filters.VOICE | filters.AUDIO, handle_voice_or_audio)
+    )
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_unsupported))
 

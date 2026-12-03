@@ -2338,6 +2338,144 @@ def save_survey_response(
         conn.commit()
 
 
+def resolve_survey_recipient(raw_id: int) -> Optional[dict]:
+    """Личный получатель опроса по telegram_id или player_id."""
+    raw_id = int(raw_id)
+    player_id = player_id_for_telegram(raw_id)
+    if player_id is not None:
+        chat_id = raw_id
+    else:
+        chat_id = telegram_id_for(raw_id)
+        if chat_id is None:
+            return None
+        player_id = player_id_for_telegram(chat_id) or raw_id
+    return {
+        "player_id": int(player_id),
+        "chat_id": int(chat_id),
+        "label": trainer_label(int(player_id)),
+        "lang": get_user_language_code(int(player_id)) or "ru",
+    }
+
+
+def list_feedback_survey_targets(*, active_only: bool = False) -> list[dict]:
+    """Пользователи с Telegram, кому ещё не отправляли product_feedback."""
+    active_clause = (
+        "AND EXISTS (SELECT 1 FROM player_sessions ps WHERE ps.user_id = u.user_id)"
+        if active_only
+        else ""
+    )
+    with _connect() as conn:
+        _init_db(conn)
+        rows = conn.execute(
+            f"""
+            SELECT u.user_id, i.subject AS chat_id, u.preferred_language
+            FROM identities i
+            JOIN users u ON u.user_id = i.player_id
+            WHERE i.provider = ?
+              {active_clause}
+              AND NOT EXISTS (
+                  SELECT 1 FROM survey_responses sr
+                  WHERE sr.user_id = u.user_id
+                    AND sr.survey_type = 'product_feedback'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM events e
+                  WHERE e.user_id = u.user_id
+                    AND e.event_type = 'survey_sent'
+                    AND e.payload LIKE 'product_feedback:%'
+              )
+            ORDER BY u.user_id
+            """,
+            (PROVIDER_TELEGRAM,),
+        ).fetchall()
+    targets: list[dict] = []
+    for row in rows:
+        try:
+            chat_id = int(row["chat_id"])
+        except (TypeError, ValueError):
+            continue
+        targets.append(
+            {
+                "player_id": int(row["user_id"]),
+                "chat_id": chat_id,
+                "lang": bot_language(row["preferred_language"] or ""),
+            }
+        )
+    return targets
+
+
+def get_feedback_survey_stats(recent_limit: int = 8) -> dict:
+    """Сводка по опросу product_feedback (берём последний ответ каждого юзера)."""
+    with _connect() as conn:
+        _init_db(conn)
+        sent_row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT user_id) AS n
+            FROM events
+            WHERE event_type = 'survey_sent'
+              AND payload LIKE 'product_feedback:%'
+            """
+        ).fetchone()
+        rows = conn.execute(
+            """
+            SELECT sr.user_id, sr.selected, sr.other_text, sr.created_at,
+                   u.first_name, u.username
+            FROM survey_responses sr
+            LEFT JOIN users u ON u.user_id = sr.user_id
+            WHERE sr.survey_type = 'product_feedback'
+              AND sr.id IN (
+                  SELECT MAX(id)
+                  FROM survey_responses
+                  WHERE survey_type = 'product_feedback'
+                  GROUP BY user_id
+              )
+            ORDER BY sr.id DESC
+            """
+        ).fetchall()
+
+    ratings: dict[str, int] = {}
+    subs: dict[str, int] = {}
+    recent_comments: list[dict] = []
+
+    for row in rows:
+        try:
+            selected = json.loads(row["selected"] or "[]")
+        except (TypeError, ValueError):
+            selected = []
+        for item in selected:
+            if not isinstance(item, str):
+                continue
+            if item.startswith("rating:"):
+                key = item.removeprefix("rating:")
+                ratings[key] = ratings.get(key, 0) + 1
+            elif item.startswith("sub:"):
+                key = item.removeprefix("sub:")
+                subs[key] = subs.get(key, 0) + 1
+        comment = (row["other_text"] or "").strip()
+        if comment and len(recent_comments) < recent_limit:
+            first = (row["first_name"] or "").strip()
+            uname = (row["username"] or "").strip()
+            if uname:
+                label = f"{first} (@{uname})" if first else f"@{uname}"
+            else:
+                label = first or f"id {row['user_id']}"
+            recent_comments.append(
+                {
+                    "user_id": int(row["user_id"]),
+                    "label": label,
+                    "text": comment,
+                }
+            )
+
+    return {
+        "sent_count": int(sent_row["n"] or 0) if sent_row else 0,
+        "completed_count": len(rows),
+        "ratings": ratings,
+        "subs": subs,
+        "recent_comments": recent_comments,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Usage / cost telemetry
 # ---------------------------------------------------------------------------
@@ -3606,9 +3744,7 @@ def save_forum_job_message(forum_chat_id: int, message_id: int, job_id: int) -> 
         conn.commit()
 
 
-def get_job_id_by_forum_message(
-    forum_chat_id: int, message_id: int
-) -> Optional[int]:
+def get_job_id_by_forum_message(forum_chat_id: int, message_id: int) -> Optional[int]:
     with _connect() as conn:
         _init_db(conn)
         row = conn.execute(

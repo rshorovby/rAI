@@ -135,6 +135,45 @@ async def notify(
         return False
 
 
+async def copy_message_to_topic(
+    bot: Bot,
+    forum_chat_id: Optional[int],
+    user_id: int,
+    from_chat_id: int,
+    message_id: int,
+    *,
+    first_name: str = "",
+    username: str = "",
+) -> bool:
+    """Копирует сообщение (например, голосовое) в тему игрока."""
+    if not forum_chat_id:
+        return False
+    try:
+        thread_id = await ensure_player_topic(
+            bot,
+            int(forum_chat_id),
+            user_id,
+            first_name=first_name,
+            username=username,
+        )
+    except Exception:
+        logger.exception("ensure topic failed user_id=%s", user_id)
+        return False
+    if thread_id is None:
+        return False
+    try:
+        await bot.copy_message(
+            chat_id=int(forum_chat_id),
+            message_thread_id=thread_id,
+            from_chat_id=int(from_chat_id),
+            message_id=int(message_id),
+        )
+        return True
+    except Exception:
+        logger.exception("cabinet copy_message failed user_id=%s", user_id)
+        return False
+
+
 def format_start(
     user_id: int,
     *,
@@ -234,6 +273,32 @@ def format_reminder(
     return f"{title}\nid: {user_id}"
 
 
+def _survey_title(survey_type: str) -> str:
+    if survey_type == "no_onboarding":
+        return "почему не прошёл онбординг"
+    if survey_type == "product_feedback":
+        return "обратная связь о приложении"
+    return "почему нет видео"
+
+
+def _survey_source_label(survey_type: str, source: str, *, for_sent: bool) -> str:
+    if source == "manual":
+        return "вручную (тренер)" if for_sent else "вручную"
+    if source.startswith("admin"):
+        labels = {
+            "admin_self": "тест админа",
+            "admin_single": "админ (точечно)",
+            "admin_active": "админ (активные)",
+            "admin_all": "админ (все)",
+        }
+        return labels.get(source, "админ")
+    if not for_sent:
+        return "авто"
+    if survey_type == "no_onboarding":
+        return "авто (24ч после /start)"
+    return "авто (24ч без видео)"
+
+
 def format_survey_sent(
     user_id: int,
     *,
@@ -243,12 +308,8 @@ def format_survey_sent(
     username: str = "",
 ) -> str:
     label = player_label(user_id, first_name, username)
-    if survey_type == "no_onboarding":
-        title = "почему не прошёл онбординг"
-        kind = "вручную (тренер)" if source == "manual" else "авто (24ч после /start)"
-    else:
-        title = "почему нет видео"
-        kind = "вручную (тренер)" if source == "manual" else "авто (24ч без видео)"
+    title = _survey_title(survey_type)
+    kind = _survey_source_label(survey_type, source, for_sent=True)
     return f"📋 Опрос «{title}» отправлен ({kind})\n" f"{label}\nid: {user_id}"
 
 
@@ -262,11 +323,8 @@ def format_survey_response(
     username: str = "",
 ) -> str:
     label = player_label(user_id, first_name, username)
-    if survey_type == "no_onboarding":
-        title = "почему не прошёл онбординг"
-    else:
-        title = "почему нет видео"
-    kind = "вручную" if source == "manual" else "авто"
+    title = _survey_title(survey_type)
+    kind = _survey_source_label(survey_type, source, for_sent=False)
     body = (summary or "").strip() or "—"
     return f"📋 Ответ на опрос «{title}» ({kind})\n" f"{label}\nid: {user_id}\n\n{body}"
 

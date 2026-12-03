@@ -458,6 +458,36 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Когда будете готовы — нажмите /start и пройдите короткий опрос. "
             "Это займёт минуту."
         ),
+        "survey_fb_intro": (
+            "Привет! 👋\n\n"
+            "Мы развиваем приложение и хотим сделать его ещё полезнее. "
+            "Ответь, пожалуйста, на 3 коротких вопроса — это займёт меньше минуты.\n\n"
+            "*1/3. Как тебе приложение в целом?*"
+        ),
+        "survey_fb_rating_great": "🔥 Отлично",
+        "survey_fb_rating_ok": "👍 Нормально, но есть нюансы",
+        "survey_fb_rating_bad": "😕 Пока не зашло",
+        "survey_fb_sub_prompt": (
+            "*2/3. За что из этого ты бы готов(а) платить по подписке?*\n\n"
+            "Можно выбрать несколько вариантов, потом нажми «Далее»."
+        ),
+        "survey_fb_sub_more_analyses": "🎬 Больше разборов / безлимит видео",
+        "survey_fb_sub_coach_review": "🎾 Разбор и комментарии от тренера",
+        "survey_fb_sub_deep_analysis": "🔬 Более глубокий анализ техники",
+        "survey_fb_sub_plan_progress": "📈 План тренировок и прогресс",
+        "survey_fb_sub_free_only": "🆓 Пока хватает бесплатной версии",
+        "survey_fb_btn_next": "➡️ Далее",
+        "survey_fb_open_prompt": (
+            "*3/3. Последний шаг!*\n\n"
+            "Что тебе больше всего нравится, а что хочется улучшить или добавить?\n\n"
+            "Можешь написать сообщением или просто *надиктовать голосовое* 🎙 — "
+            "мы лично всё посмотрим и послушаем."
+        ),
+        "survey_fb_btn_skip": "Пропустить и завершить",
+        "survey_fb_thanks": (
+            "Спасибо за обратную связь! 🙏\n\n"
+            "Это реально помогает нам развивать приложение в нужную сторону."
+        ),
         "practice_ask": (
             "🎾 *Когда следующая тренировка?*\n\n"
             "Фокус: {focus}\n"
@@ -1113,6 +1143,36 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Thanks! 🙏 Your answer helps us improve.\n\n"
             "When you're ready — tap /start and complete the short profile quiz. "
             "It takes about a minute."
+        ),
+        "survey_fb_intro": (
+            "Hi! 👋\n\n"
+            "We're actively improving AdvantAce and would love your honest feedback. "
+            "3 quick questions — takes less than a minute.\n\n"
+            "*1/3. How do you like the app overall?*"
+        ),
+        "survey_fb_rating_great": "🔥 Love it",
+        "survey_fb_rating_ok": "👍 Good, with some rough edges",
+        "survey_fb_rating_bad": "😕 Not working for me yet",
+        "survey_fb_sub_prompt": (
+            "*2/3. Which of these would you consider paying for in a subscription?*\n\n"
+            "Pick one or more, then tap Next."
+        ),
+        "survey_fb_sub_more_analyses": "🎬 More analyses / unlimited videos",
+        "survey_fb_sub_coach_review": "🎾 Coach review & personal comments",
+        "survey_fb_sub_deep_analysis": "🔬 Deeper technique analysis",
+        "survey_fb_sub_plan_progress": "📈 Training plan & progress tracking",
+        "survey_fb_sub_free_only": "🆓 Free version is enough for now",
+        "survey_fb_btn_next": "➡️ Next",
+        "survey_fb_open_prompt": (
+            "*3/3. Last step!*\n\n"
+            "What do you like most, and what would you improve or add?\n\n"
+            "Reply with a text message or just *send a voice note* 🎙 — "
+            "we'll personally read or listen to every one."
+        ),
+        "survey_fb_btn_skip": "Skip and finish",
+        "survey_fb_thanks": (
+            "Thank you for your feedback! 🙏\n\n"
+            "It really helps us shape the app in the right direction."
         ),
         "practice_ask": (
             "🎾 *When is your next practice?*\n\n"
