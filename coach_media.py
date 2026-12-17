@@ -69,9 +69,7 @@ def _compute_waveform(pcm: bytes, bars: int = WAVEFORM_BARS) -> list[float]:
     return [round(max(0.1, min(1.0, p / max_peak)), 3) for p in peaks]
 
 
-def _extract_pcm_metrics(
-    ffmpeg: str, audio_path: Path
-) -> tuple[int, list[float]]:
+def _extract_pcm_metrics(ffmpeg: str, audio_path: Path) -> tuple[int, list[float]]:
     cmd = [
         ffmpeg,
         "-v",
@@ -120,7 +118,9 @@ def transcode_voice_to_m4a(
     if not Path(src).is_file():
         raise FileNotFoundError(str(src))
 
-    safe_key = "".join(ch for ch in str(message_key) if ch.isalnum() or ch in ("_", "-"))
+    safe_key = "".join(
+        ch for ch in str(message_key) if ch.isalnum() or ch in ("_", "-")
+    )
     if not safe_key:
         safe_key = "voice"
     rel_path = f"{int(player_id)}/{int(job_id)}_{safe_key}.m4a"
@@ -155,7 +155,9 @@ def transcode_voice_to_m4a(
         )
         if res.returncode != 0 or not tmp_dst.is_file() or tmp_dst.stat().st_size == 0:
             err = (res.stderr or b"").decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"ffmpeg transcode failed (code={res.returncode}): {err}")
+            raise RuntimeError(
+                f"ffmpeg transcode failed (code={res.returncode}): {err}"
+            )
         tmp_dst.replace(dst)
     except Exception:
         tmp_dst.unlink(missing_ok=True)

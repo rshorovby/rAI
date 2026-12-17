@@ -414,7 +414,7 @@ def main(argv=None) -> int:
         stroke = stroke_of(path)
         context = video_context_for(stroke)
 
-        def prompts_for(variant):
+        def prompts_for(variant, stroke=stroke, context=context):
             if variant.prompt == "old":
                 os.environ.pop("STRUCTURED_ANALYSIS_V2", None)
             else:

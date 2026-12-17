@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from eval_fps_lab import VIDEO_SUFFIXES, list_videos, stroke_of, video_context_for
+from eval_fps_lab import list_videos, stroke_of, video_context_for
 
 STRUCTURED_VIDEO_FPS = 8.0
 BASELINE_TEMPERATURE = 0.3
@@ -356,14 +356,22 @@ def _build_meta(
 
     cost_perm = round(
         _calc_cost(
-            cfg.model, in_tok, cached_tokens, out_tok, think_tok,
+            cfg.model,
+            in_tok,
+            cached_tokens,
+            out_tok,
+            think_tok,
             rates_table=RATES_PERMANENT,
         ),
         5,
     )
     cost_now = round(
         _calc_cost(
-            cfg.model, in_tok, cached_tokens, out_tok, think_tok,
+            cfg.model,
+            in_tok,
+            cached_tokens,
+            out_tok,
+            think_tok,
             rates_table=RATES_NOV_2026,
         ),
         5,
@@ -446,7 +454,9 @@ def generate_comparison_md(
         sum_lat = sum(m.get("latency_sec") or 0 for m in ok_metas)
         avg_lat = sum_lat / n
         sum_in = sum((m.get("tokens") or {}).get("input") or 0 for m in ok_metas)
-        sum_cached = sum((m.get("tokens") or {}).get("cached_input") or 0 for m in ok_metas)
+        sum_cached = sum(
+            (m.get("tokens") or {}).get("cached_input") or 0 for m in ok_metas
+        )
         sum_out = sum((m.get("tokens") or {}).get("output") or 0 for m in ok_metas)
         sum_think = sum((m.get("tokens") or {}).get("thinking") or 0 for m in ok_metas)
         cache_pct = (sum_cached / sum_in * 100) if sum_in else 0.0
@@ -472,7 +482,9 @@ def generate_comparison_md(
         )
         lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |")
 
-        per_cfg_raw: list[tuple[ModelConfig, Optional[dict], Optional[dict], Optional[str]]] = []
+        per_cfg_raw: list[
+            tuple[ModelConfig, Optional[dict], Optional[dict], Optional[str]]
+        ] = []
         for cfg in configs:
             d = out_root / v.stem / cfg.name
             mpath = d / "meta.json"
@@ -498,9 +510,15 @@ def generate_comparison_md(
                     f"{meta.get('retries', 0)} / {len(meta.get('checks') or [])} | {seen} |"
                 )
             else:
-                err = epath.read_text(encoding="utf-8").strip() if epath.is_file() else "нет данных"
+                err = (
+                    epath.read_text(encoding="utf-8").strip()
+                    if epath.is_file()
+                    else "нет данных"
+                )
                 per_cfg_raw.append((cfg, None, None, err))
-                lines.append(f"| `{cfg.name}` | ERR | — | — | — | — | {_short(err, 90)} |")
+                lines.append(
+                    f"| `{cfg.name}` | ERR | — | — | — | — | {_short(err, 90)} |"
+                )
 
         lines.append("")
         for cfg, meta, raw, err in per_cfg_raw:
@@ -522,14 +540,22 @@ def generate_comparison_md(
                     )
             lines.append(f"- **`{cfg.name}`**:")
             lines.append(f"  - **Фокус:** {_short(raw.get('focus') or '', 220)}")
-            lines.append(f"  - **Оценки:** {_format_scores(raw)} | **Теги:** `{raw.get('issue_tags')}` | **Дриллы:** `{raw.get('drills')}`")
+            lines.append(
+                f"  - **Оценки:** {_format_scores(raw)} | **Теги:** `{raw.get('issue_tags')}` | **Дриллы:** `{raw.get('drills')}`"
+            )
             if vid.get("mismatch_with_player_choice"):
-                lines.append(f"  - **Mismatch:** {_short(vid.get('mismatch_note') or '', 200)}")
+                lines.append(
+                    f"  - **Mismatch:** {_short(vid.get('mismatch_note') or '', 200)}"
+                )
             if f_strs:
                 lines.append("  - **Findings:** " + " ; ".join(f_strs))
             if checks:
                 lines.append(f"  - **Автопроверки (`checks`):** {checks}")
-            if (meta or {}).get("phrase_incident") or (meta or {}).get("slug_leak") or (meta or {}).get("author_leak"):
+            if (
+                (meta or {}).get("phrase_incident")
+                or (meta or {}).get("slug_leak")
+                or (meta or {}).get("author_leak")
+            ):
                 lines.append(
                     f"  - **Инциденты:** phrase={meta.get('phrase_incident')}, "
                     f"slug={meta.get('slug_leak')}, author={meta.get('author_leak')}"
@@ -542,9 +568,15 @@ def generate_comparison_md(
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="A/B-тест Gemini 4 vs Gemini 3.1 Pro")
     parser.add_argument("--dir", default="videos/Genimi4Test", help="Папка с видео")
-    parser.add_argument("--out", default="eval_out/gemini4-test", help="Папка результатов")
-    parser.add_argument("--only", default="", help="Ограничить именами роликов (stem через запятую)")
-    parser.add_argument("--configs", default="", help="Ограничить именами конфигов (через запятую)")
+    parser.add_argument(
+        "--out", default="eval_out/gemini4-test", help="Папка результатов"
+    )
+    parser.add_argument(
+        "--only", default="", help="Ограничить именами роликов (stem через запятую)"
+    )
+    parser.add_argument(
+        "--configs", default="", help="Ограничить именами конфигов (через запятую)"
+    )
     parser.add_argument("--yes", action="store_true", help="Реально вызвать Gemini API")
     args = parser.parse_args(argv)
 
@@ -638,11 +670,17 @@ def main(argv=None) -> int:
             duration = video_duration_sec(v)
             uploaded = _wait_active(client, client.files.upload(file=str(upload_path)))
             uploaded_map[v.stem] = (uploaded, mute_tmp, audio_stripped, duration)
-            print(f"[upload] {v.name} ACTIVE (dur={duration:.2f}s, muted={audio_stripped})", flush=True)
+            print(
+                f"[upload] {v.name} ACTIVE (dur={duration:.2f}s, muted={audio_stripped})",
+                flush=True,
+            )
 
         # 2. Идём по конфигам (внутри — все 5 видео подряд для прогрева Implicit Cache!)
         for cfg in configs:
-            print(f"\n================ {cfg.name} ({cfg.model}) ================", flush=True)
+            print(
+                f"\n================ {cfg.name} ({cfg.model}) ================",
+                flush=True,
+            )
             for v in videos:
                 dest = out_root / v.stem / cfg.name
                 dest.mkdir(parents=True, exist_ok=True)

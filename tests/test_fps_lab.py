@@ -20,7 +20,11 @@ def test_general_sends_empty_strokes():
 
 
 def test_fps_list_overrides_defaults():
-    assert [item.name for item in lab.variants_from_fps("1,8,16")] == ["fps1", "fps8", "fps16"]
+    assert [item.name for item in lab.variants_from_fps("1,8,16")] == [
+        "fps1",
+        "fps8",
+        "fps16",
+    ]
 
 
 def test_high_adds_one_variant():
@@ -72,7 +76,9 @@ def test_natali_matrix_dry_run_is_one_file(tmp_path, capsys):
 def test_resolution_matrix_honors_only(tmp_path, capsys):
     (tmp_path / "forhand_maks.mov").write_bytes(b"not a video")
     (tmp_path / "serve_natali.mov").write_bytes(b"not a video")
-    code = lab.main(["--dir", str(tmp_path), "--matrix", "resolution", "--only", "forhand_maks"])
+    code = lab.main(
+        ["--dir", str(tmp_path), "--matrix", "resolution", "--only", "forhand_maks"]
+    )
     assert code == 0
     out = capsys.readouterr().out
     assert "Вызовов: 8" in out
@@ -94,7 +100,10 @@ def test_prompt_matrix_needs_one_file(tmp_path, capsys):
 
 
 def test_temperature_matrix_is_two_cells():
-    assert [item.name for item in lab.temperature_matrix()] == ["fps8-temp-0.3", "fps8-temp-1"]
+    assert [item.name for item in lab.temperature_matrix()] == [
+        "fps8-temp-0.3",
+        "fps8-temp-1",
+    ]
     assert [item.temperature for item in lab.temperature_matrix()] == [0.3, 1.0]
     assert all(item.fps == 8 and item.prompt == "" for item in lab.temperature_matrix())
 
@@ -119,4 +128,7 @@ def test_temperature_matrix_takes_several_files(tmp_path, capsys):
     assert "serve_rus.mov" in out
     assert "serve_natali.mov" in out
     assert "backhand_nik.mov" not in out
-    assert lab.main(["--dir", str(tmp_path), "--matrix", "temp", "--only", "нет_такого"]) == 1
+    assert (
+        lab.main(["--dir", str(tmp_path), "--matrix", "temp", "--only", "нет_такого"])
+        == 1
+    )
