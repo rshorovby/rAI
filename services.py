@@ -56,8 +56,15 @@ def grant_pro(
     months: int = billing.PRO_MONTHS_DEFAULT,
     provider: str = billing.PROVIDER_STARS,
     payment_id: Optional[str] = None,
+    plan: Optional[str] = None,
+    amount: Optional[int] = None,
 ) -> dict:
-    return billing.grant_pro(player_id, months, provider, payment_id)
+    kwargs = {}
+    if plan is not None:
+        kwargs["plan"] = plan
+    if amount is not None:
+        kwargs["amount"] = amount
+    return billing.grant_pro(player_id, months, provider, payment_id, **kwargs)
 
 
 def progress_scores(player_id: int, days: int = 90) -> list:

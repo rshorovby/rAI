@@ -380,10 +380,102 @@ def _app_link_keyboard(lang: str, code: str) -> InlineKeyboardMarkup:
     )
 
 
-def _paywall_keyboard(lang: str) -> InlineKeyboardMarkup:
+def _upgrade_keyboard(lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton(t(lang, "btn_upgrade_pro"), callback_data="pay:pro")]]
+        [
+            [
+                InlineKeyboardButton(
+                    t(lang, "btn_buy_ai_pro"), callback_data="pay:ai_pro"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    t(lang, "btn_buy_coach_pro"), callback_data="pay:coach_pro"
+                )
+            ],
+        ]
     )
+
+
+def _coach_paywall_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    t(lang, "btn_buy_ai_pro"), callback_data="pay:ai_pro"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    t(lang, "btn_buy_coach_pro"), callback_data="pay:coach_pro"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    t(lang, "btn_buy_coach_one"), callback_data="pay:coach_one"
+                )
+            ],
+        ]
+    )
+
+
+def _plan_keyboard(lang: str, tier: str) -> InlineKeyboardMarkup:
+    rows = []
+    if tier != billing.PLAN_COACH_PRO:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    t(lang, "btn_buy_ai_pro"), callback_data="pay:ai_pro"
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                t(lang, "btn_buy_coach_pro"), callback_data="pay:coach_pro"
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                t(lang, "btn_buy_coach_one"), callback_data="pay:coach_one"
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def _paywall_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return _upgrade_keyboard(lang)
+
+
+def _quota_paywall_text(lang: str, plan) -> str:
+    return t(
+        lang,
+        "paywall_text",
+        used=plan.analyses_used,
+        limit=plan.analyses_limit,
+        reset=plan.reset_at.strftime("%Y-%m-%d"),
+    )
+
+
+async def _block_deep_feature(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    lang: str,
+    user_id: int,
+) -> bool:
+    if context.user_data.get(trainer.SESSION_PLAYER_KEY):
+        return False
+    if await asyncio.to_thread(billing.deep_enabled, user_id):
+        return False
+    await context.bot.send_message(
+        chat_id=chat_id,
+        text=t(lang, "paywall_deep"),
+        reply_markup=_upgrade_keyboard(lang),
+    )
+    return True
 
 
 def _bot_commands(lang: str) -> list[BotCommand]:
@@ -843,12 +935,15 @@ async def _process_followup(
     if not analysis:
         raise RuntimeError(t(ui_lang, "no_session_internal"))
 
+    user_id = _get_user_id(user_data)
+    if user_id and await _block_deep_feature(context, chat_id, ui_lang, user_id):
+        return
+
     await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
 
     analyzer: VideoAnalyzer = context.application.bot_data["analyzer"]
     history: list[dict[str, str]] = session.get("history", [])
 
-    user_id = _get_user_id(user_data)
     analysis_ctx = (
         await asyncio.to_thread(
             services.load_analysis_context, user_id, session.get("stroke")
@@ -1111,7 +1206,13 @@ async def history_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         player_id = await _touch_user(update, context)
         if player_id is None:
             return
-    text = await asyncio.to_thread(storage.format_history_for_user, player_id, lang)
+    history_limit = None
+    if billing.MONETIZATION_ENABLED:
+        plan = await asyncio.to_thread(services.get_plan, player_id)
+        history_limit = plan.history_limit
+    text = await asyncio.to_thread(
+        storage.format_history_for_user, player_id, lang, history_limit
+    )
     markup = _main_menu_keyboard(lang)
     if actor and await asyncio.to_thread(storage.is_trainer, actor.id):
         markup = await _trainer_keyboard(actor.id, lang)
@@ -1666,7 +1767,7 @@ async def handle_feedback_survey_callback(
 
 
 async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Админ: /grant <user_id> [months] — выдать Pro."""
+    """Админ: /grant <telegram_id> [ai_pro|coach_pro] [months]."""
     denied = _admin_gate(update, context)
     if denied:
         await update.message.reply_text(denied)
@@ -1675,7 +1776,8 @@ async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     args = context.args or []
     if not args:
         await update.message.reply_text(
-            "Использование: /grant <user_id> [months]\nПример: /grant 123456789 1"
+            "Использование: /grant <telegram_id> [ai_pro|coach_pro] [months]\n"
+            "Пример: /grant 123456789 ai_pro 1"
         )
         return
     try:
@@ -1683,13 +1785,14 @@ async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     except ValueError:
         await update.message.reply_text("user_id должен быть числом.")
         return
-    months = billing.PRO_MONTHS_DEFAULT
-    if len(args) > 1:
-        try:
-            months = max(1, int(args[1]))
-        except ValueError:
-            await update.message.reply_text("months должен быть числом.")
-            return
+    try:
+        plan_name, months = billing.parse_grant_plan_months(args[1:])
+    except ValueError:
+        await update.message.reply_text(
+            "Тариф: ai_pro или coach_pro, месяцы — целое число от 1.\n"
+            "Пример: /grant 123456789 coach_pro 1"
+        )
+        return
 
     sub = await asyncio.to_thread(
         services.grant_pro,
@@ -1697,19 +1800,20 @@ async def grant_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         months,
         billing.PROVIDER_ADMIN,
         None,
+        plan_name,
     )
     expires = sub.get("expires_at") or "—"
+    label = billing.tier_label("ru", plan_name)
     await update.message.reply_text(
-        f"✅ Pro выдан user_id={target_id} на {months} мес.\nДо: {expires}"
+        f"✅ {label} выдан user_id={target_id} на {months} мес.\nДо: {expires}"
     )
     try:
         await context.bot.send_message(
             chat_id=target_id,
-            text=t("ru", "payment_success"),
-            parse_mode=ParseMode.MARKDOWN,
+            text=t("ru", "beta_gift_granted", plan=label, months=months),
         )
     except Exception:
-        logger.exception("Не удалось уведомить user_id=%s о grant Pro", target_id)
+        logger.exception("Не удалось уведомить user_id=%s о grant", target_id)
 
 
 async def set_trainer_command(
@@ -1855,14 +1959,8 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if billing.MONETIZATION_ENABLED and plan.analyses_left <= 0:
         await _log_event(player_id, EVENT_PAYWALL_SHOWN)
         await message.reply_text(
-            t(
-                lang,
-                "paywall_text",
-                used=plan.analyses_used,
-                limit=plan.analyses_limit,
-            ),
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=_paywall_keyboard(lang),
+            _quota_paywall_text(lang, plan),
+            reply_markup=_upgrade_keyboard(lang),
         )
         return
 
@@ -2859,6 +2957,8 @@ async def _handle_dialog_action(
         return
 
     if action == "err:deep" or action.startswith("err:deep:"):
+        if await _block_deep_feature(context, chat_id, lang, user_id):
+            return
         if action.startswith("err:deep:"):
             try:
                 state["error_index"] = int(action.rsplit(":", 1)[-1])
@@ -2963,6 +3063,8 @@ async def _handle_dialog_action(
         return
 
     if action.startswith("prio:"):
+        if await _block_deep_feature(context, chat_id, lang, user_id):
+            return
         try:
             n = int(action.split(":", 1)[1])
         except ValueError:
@@ -3007,6 +3109,8 @@ async def _handle_dialog_action(
         return
 
     if action == "drills":
+        if await _block_deep_feature(context, chat_id, lang, user_id):
+            return
         state["step"] = "drills"
         prompts = _QUICK_PROMPTS.get(lang, _QUICK_PROMPTS["en"])
         label = prompts["quick_exercises_label"]
@@ -3491,14 +3595,52 @@ async def forward_ios_message_to_coach(
     return msg_id if isinstance(msg_id, int) else None
 
 
+async def _post_coach_review_if_allowed(
+    context,
+    job_id: int,
+    user_id: int,
+    *,
+    manual: bool = False,
+    skip_video: bool = False,
+    consume: bool = True,
+):
+    """(source, posted). source is None, если разбор тренера игроку не положен."""
+    source = await asyncio.to_thread(billing.peek_coach_review, user_id)
+    if source is None:
+        return None, False
+    posted = await _post_review_job_to_forum(
+        context,
+        job_id,
+        user_id,
+        manual=manual,
+        skip_video=skip_video,
+    )
+    if posted and consume and source != "open":
+        marked = await asyncio.to_thread(billing.commit_coach_review, user_id, source)
+        if marked:
+            await asyncio.to_thread(
+                storage.update_review_job,
+                job_id,
+                coach_review=1,
+                coach_review_source=source,
+            )
+    return source, posted
+
+
 async def post_ios_review_to_forum(application, job_id, player_id, path) -> None:
     """После HTTP enqueue: Forum, затем ai_sent, затем удалить temp. Как у бота."""
     try:
         try:
-            posted = await _post_review_job_to_forum(
+            source, posted = await _post_coach_review_if_allowed(
                 _ApplicationContext(application), job_id, player_id
             )
-            if not posted:
+            if source is None:
+                logger.info(
+                    "iOS coach review skipped job_id=%s player_id=%s",
+                    job_id,
+                    player_id,
+                )
+            elif not posted:
                 logger.error(
                     "Не удалось запостить iOS review job_id=%s в Forum", job_id
                 )
@@ -3549,9 +3691,16 @@ async def _post_failed_analysis_to_cabinet(
         scores={},
         stroke=stroke,
     )
-    posted = await _post_review_job_to_forum(
-        context, job_id, user_id, manual=True, skip_video=skip_video
+    source, posted = await _post_coach_review_if_allowed(
+        context,
+        job_id,
+        user_id,
+        manual=True,
+        skip_video=skip_video,
+        consume=False,
     )
+    if source is None:
+        posted = False
     await asyncio.to_thread(
         storage.update_review_job,
         job_id,
@@ -3932,14 +4081,8 @@ async def _run_video_analysis(
         if billing.MONETIZATION_ENABLED and plan.analyses_left <= 0:
             await _log_event(user_id, EVENT_PAYWALL_SHOWN)
             await status_message.edit_text(
-                t(
-                    lang,
-                    "paywall_text",
-                    used=plan.analyses_used,
-                    limit=plan.analyses_limit,
-                ),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_paywall_keyboard(lang),
+                _quota_paywall_text(lang, plan),
+                reply_markup=_upgrade_keyboard(lang),
             )
             return
 
@@ -4204,7 +4347,7 @@ async def _run_video_analysis(
             drill_id=drill_id,
         )
         await _log_event(user_id, EVENT_REVIEW_QUEUED, str(job_id))
-        posted = await _post_review_job_to_forum(
+        source, posted = await _post_coach_review_if_allowed(
             context, job_id, user_id, skip_video=cabinet_video_sent
         )
         await asyncio.to_thread(
@@ -4213,7 +4356,13 @@ async def _run_video_analysis(
             status=review.STATUS_AI_SENT,
             final_text=report,
         )
-        if not posted:
+        if source is None:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=t(lang, "paywall_coach"),
+                reply_markup=_coach_paywall_keyboard(lang),
+            )
+        elif not posted:
             logger.error(
                 "Не удалось запостить review job_id=%s в Forum — "
                 "проверьте COACH_FORUM_CHAT_ID и права бота",
@@ -5207,7 +5356,35 @@ async def _handle_coach_forum_message(
         await message.reply_text(f"✅ Отправлено игроку (разбор #{target_job_id}).")
     else:
         await message.reply_text("✅ Отправлено игроку.")
+    await _maybe_offer_after_first_coach(
+        context, player_id, chat_id, lang, target_job_id
+    )
     return True
+
+
+async def _maybe_offer_after_first_coach(
+    context: ContextTypes.DEFAULT_TYPE,
+    player_id: int,
+    chat_id: int,
+    lang: str,
+    job_id: Optional[int],
+) -> None:
+    should = await asyncio.to_thread(
+        billing.should_send_first_coach_offer, player_id, job_id
+    )
+    if not should:
+        return
+    try:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=t(lang, "offer_after_first_coach"),
+            reply_markup=_upgrade_keyboard(lang),
+        )
+    except Exception:
+        logger.exception(
+            "Не удалось отправить оффер после первого разбора player_id=%s",
+            player_id,
+        )
 
 
 async def _store_coach_ai_fix(message, job: dict, player_id: int) -> bool:
@@ -5837,15 +6014,20 @@ async def plan_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     text = t(
         lang,
         "plan_status",
-        plan=("Pro" if plan.is_pro else "Free"),
+        plan=billing.tier_label(lang, plan.tier),
         used=plan.analyses_used,
         limit=plan.analyses_limit,
         left=plan.analyses_left,
         reset=reset,
         expires=expires,
+        coach_left=plan.coach_reviews_left,
+        coach_credits=plan.coach_credits,
     )
-    markup = None if plan.is_pro else _paywall_keyboard(lang)
-    await message.reply_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=markup)
+    await message.reply_text(
+        text,
+        parse_mode=ParseMode.MARKDOWN,
+        reply_markup=_plan_keyboard(lang, plan.tier),
+    )
 
 
 async def focus_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5860,9 +6042,18 @@ async def focus_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await _trainer_show_home(message, lang, user_id)
             return
         user_id = int(card["player_id"])
+    actor_is_trainer = await asyncio.to_thread(storage.is_trainer, message.from_user.id)
     context.user_data["user_id"] = user_id
     await _touch_user(update, context)
     context.user_data["user_id"] = user_id
+    if not actor_is_trainer and not await asyncio.to_thread(
+        billing.deep_enabled, user_id
+    ):
+        await message.reply_text(
+            t(lang, "paywall_deep"),
+            reply_markup=_upgrade_keyboard(lang),
+        )
+        return
     rows = await asyncio.to_thread(storage.list_player_foci, user_id)
     if not rows:
         await message.reply_text(t(lang, "focus_empty"))
@@ -5898,9 +6089,18 @@ async def progress_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _trainer_show_home(message, lang, user_id)
             return
         user_id = int(card["player_id"])
+    actor_is_trainer = await asyncio.to_thread(storage.is_trainer, message.from_user.id)
     context.user_data["user_id"] = user_id
     await _touch_user(update, context)
     context.user_data["user_id"] = user_id
+    if not actor_is_trainer and not await asyncio.to_thread(
+        billing.deep_enabled, user_id
+    ):
+        await message.reply_text(
+            t(lang, "paywall_deep"),
+            reply_markup=_upgrade_keyboard(lang),
+        )
+        return
     rows = await asyncio.to_thread(services.progress_scores, user_id, 90)
     if not rows:
         await message.reply_text(t(lang, "progress_empty"))
@@ -5924,8 +6124,30 @@ async def progress_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     await message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
 
 
-async def send_pro_invoice(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str, user_id: int
+_INVOICE_KEYS = {
+    billing.SKU_AI_PRO: ("invoice_title_ai_pro", "invoice_description_ai_pro"),
+    billing.SKU_COACH_PRO: (
+        "invoice_title_coach_pro",
+        "invoice_description_coach_pro",
+    ),
+    billing.SKU_COACH_ONE: (
+        "invoice_title_coach_one",
+        "invoice_description_coach_one",
+    ),
+}
+
+
+def _sku_from_callback(data: str) -> Optional[str]:
+    raw = (data or "").split(":", 1)[-1].strip().lower()
+    if raw == billing.PLAN_PRO:
+        raw = billing.SKU_AI_PRO
+    if raw in billing.STARS_PRICES:
+        return raw
+    return None
+
+
+async def send_stars_invoice(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str, sku: str
 ) -> None:
     chat = update.effective_chat
     if not chat:
@@ -5935,22 +6157,30 @@ async def send_pro_invoice(
             chat_id=chat.id, text=t(lang, "monetization_off")
         )
         return
+    if sku not in billing.STARS_PRICES:
+        return
     player_id = await _touch_user(update, context)
     if player_id is None:
         return
-    payload = billing.stars_payload(player_id)
-    title = t(lang, "invoice_title")
-    description = t(lang, "invoice_description")
+    title_key, description_key = _INVOICE_KEYS[sku]
+    title = t(lang, title_key)
+    description = t(lang, description_key)
     await context.bot.send_invoice(
         chat_id=chat.id,
         title=title,
         description=description,
-        payload=payload,
-        provider_token="",  # Stars
+        payload=billing.stars_payload(player_id, sku),
+        provider_token="",
         currency=billing.STARS_CURRENCY,
-        prices=[LabeledPrice(label=title, amount=billing.DEFAULT_STARS_PRICE)],
+        prices=[LabeledPrice(label=title, amount=billing.stars_price(sku))],
     )
     await _log_event(player_id, EVENT_INVOICE_SENT)
+
+
+async def send_pro_invoice(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str, user_id: int
+) -> None:
+    await send_stars_invoice(update, context, lang, billing.SKU_AI_PRO)
 
 
 async def handle_pay_callback(
@@ -5964,7 +6194,10 @@ async def handle_pay_callback(
     user_id = query.from_user.id
     context.user_data["user_id"] = user_id
     await _touch_user(update, context)
-    await send_pro_invoice(update, context, lang, user_id)
+    sku = _sku_from_callback(query.data or "")
+    if sku is None:
+        return
+    await send_stars_invoice(update, context, lang, sku)
 
 
 async def handle_precheckout(
@@ -5973,13 +6206,15 @@ async def handle_precheckout(
     query = update.pre_checkout_query
     if not query:
         return
-    if not billing.MONETIZATION_ENABLED:
-        await query.answer(ok=False, error_message="Payments are temporarily disabled")
-        return
-    payload_player_id = billing.parse_stars_payload(query.invoice_payload or "")
     resolved = identity.player_id_for_telegram(query.from_user.id)
-    if payload_player_id is None or resolved is None or payload_player_id != resolved:
-        await query.answer(ok=False, error_message="Invalid payment payload")
+    error = billing.validate_stars_precheckout(
+        query.invoice_payload or "",
+        resolved,
+        query.currency or "",
+        int(query.total_amount or 0),
+    )
+    if error:
+        await query.answer(ok=False, error_message=error)
         return
     await query.answer(ok=True)
 
@@ -5998,15 +6233,40 @@ async def handle_successful_payment(
     payment_id = (
         payment.telegram_payment_charge_id or payment.provider_payment_charge_id
     )
-    await asyncio.to_thread(
-        services.grant_pro,
-        player_id,
-        1,
-        billing.PROVIDER_STARS,
-        payment_id,
-    )
+    parsed = billing.parse_stars_payload(payment.invoice_payload or "")
+    if parsed is None or parsed.player_id != player_id:
+        logger.error(
+            "Stars payload не совпал с плательщиком player_id=%s payload=%s",
+            player_id,
+            payment.invoice_payload,
+        )
+        return
+    sku = parsed.sku
+    amount = int(payment.total_amount or 0)
+    if sku == billing.SKU_COACH_ONE:
+        await asyncio.to_thread(
+            billing.add_coach_credit,
+            player_id,
+            payment_id,
+            amount,
+            billing.PROVIDER_STARS,
+        )
+        reply = t(lang, "coach_credit_added")
+        parse_mode = None
+    else:
+        await asyncio.to_thread(
+            services.grant_pro,
+            player_id,
+            1,
+            billing.PROVIDER_STARS,
+            payment_id,
+            sku,
+            amount,
+        )
+        reply = t(lang, "payment_success")
+        parse_mode = ParseMode.MARKDOWN
     await _log_event(player_id, EVENT_PAYMENT_SUCCESS, payment_id or "")
-    await message.reply_text(t(lang, "payment_success"), parse_mode=ParseMode.MARKDOWN)
+    await message.reply_text(reply, parse_mode=parse_mode)
 
 
 def build_application(settings: Settings) -> Application:

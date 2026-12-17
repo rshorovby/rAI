@@ -20,6 +20,16 @@ def _ui_lang(language_code: str) -> str:
     return "ru" if normalize_language_code(language_code or "") == "ru" else "en"
 
 
+def _renew_keyboard(lang: str, plan: str) -> InlineKeyboardMarkup:
+    sku = billing.renewal_sku(plan)
+    label_key = (
+        "btn_buy_coach_pro" if sku == billing.SKU_COACH_PRO else "btn_buy_ai_pro"
+    )
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton(t(lang, label_key), callback_data=f"pay:{sku}")]]
+    )
+
+
 async def run() -> tuple[int, int]:
     if not billing.MONETIZATION_ENABLED:
         logger.info("Монетизация выключена — напоминания о Pro пропущены")
@@ -41,15 +51,7 @@ async def run() -> tuple[int, int]:
                 "SELECT language_code FROM users WHERE user_id = ?", (player_id,)
             ).fetchone()
         lang = _ui_lang((u["language_code"] if u else None) or "")
-        keyboard = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        t(lang, "btn_upgrade_pro"), callback_data="pay:pro"
-                    )
-                ]
-            ]
-        )
+        keyboard = _renew_keyboard(lang, row.get("plan") or "")
         try:
             await bot.send_message(
                 chat_id=chat_id,
@@ -62,8 +64,9 @@ async def run() -> tuple[int, int]:
         except Exception:
             logger.exception("Не удалось напомнить о подписке user_id=%s", player_id)
 
-    expired_ids = billing.expire_subscriptions()
-    for player_id in expired_ids:
+    expired_rows = billing.expire_subscriptions()
+    for row in expired_rows:
+        player_id = int(row["user_id"])
         storage.log_event(player_id, EVENT_SUBSCRIPTION_EXPIRED)
         chat_id = identity.telegram_id_for(player_id)
         if chat_id is None:
@@ -75,15 +78,7 @@ async def run() -> tuple[int, int]:
                 "SELECT language_code FROM users WHERE user_id = ?", (player_id,)
             ).fetchone()
         lang = _ui_lang((u["language_code"] if u else None) or "")
-        keyboard = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        t(lang, "btn_upgrade_pro"), callback_data="pay:pro"
-                    )
-                ]
-            ]
-        )
+        keyboard = _renew_keyboard(lang, row.get("plan") or "")
         try:
             await bot.send_message(
                 chat_id=chat_id,
@@ -93,7 +88,7 @@ async def run() -> tuple[int, int]:
             )
         except Exception:
             logger.exception("Не удалось уведомить об истечении user_id=%s", player_id)
-    return reminded, len(expired_ids)
+    return reminded, len(expired_rows)
 
 
 def main() -> None:

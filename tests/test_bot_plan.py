@@ -22,6 +22,8 @@ def test_plan_strings_format():
         left=1,
         reset="2026-08-01",
         expires="—",
+        coach_left=0,
+        coach_credits=0,
     )
     assert "Free" in text
     assert "1/2" in text

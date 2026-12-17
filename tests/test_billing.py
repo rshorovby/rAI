@@ -32,7 +32,7 @@ def test_default_free_quota(tmp_path):
 def test_grant_pro_and_idempotent(tmp_path):
     with _tmp_db(tmp_path), patch.object(billing, "MONETIZATION_ENABLED", True):
         first = billing.grant_pro(7, months=1, payment_id="pay-1")
-        assert first["plan"] == billing.PLAN_PRO
+        assert first["plan"] == billing.PLAN_AI_PRO
         second = billing.grant_pro(7, months=1, payment_id="pay-1")
         assert second["expires_at"] == first["expires_at"]
         assert billing.is_pro(7)
@@ -46,7 +46,7 @@ def test_admin_grant_pro_without_payment(tmp_path):
         sub = billing.grant_pro(
             42, months=2, provider=billing.PROVIDER_ADMIN, payment_id=None
         )
-        assert sub["plan"] == billing.PLAN_PRO
+        assert sub["plan"] == billing.PLAN_AI_PRO
         assert sub["provider"] == billing.PROVIDER_ADMIN
         assert sub["last_payment_id"] is None
         assert billing.is_pro(42)
@@ -57,9 +57,11 @@ def test_admin_grant_pro_without_payment(tmp_path):
 
 
 def test_quota_decreases_with_sessions(tmp_path):
+    # Первый разбор не входит в месячные 2. Три сессии = подарок + 2 учтённых.
     with _tmp_db(tmp_path), patch.object(billing, "MONETIZATION_ENABLED", True):
         storage.save_session(3, "## Краткое резюме\nx\n")
         storage.save_session(3, "## Краткое резюме\ny\n")
+        storage.save_session(3, "## Краткое резюме\nz\n")
         plan = billing.get_plan(3)
         assert plan.analyses_used == 2
         assert plan.analyses_left == 0
@@ -68,5 +70,8 @@ def test_quota_decreases_with_sessions(tmp_path):
 
 def test_parse_stars_payload():
     payload = billing.stars_payload(42)
-    assert billing.parse_stars_payload(payload) == 42
+    parsed = billing.parse_stars_payload(payload)
+    assert parsed is not None
+    assert parsed.player_id == 42
+    assert parsed.sku == billing.SKU_AI_PRO
     assert billing.parse_stars_payload("junk") is None

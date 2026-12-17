@@ -117,14 +117,14 @@ def test_migrate_legacy_one_row_per_user(tmp_path):
                 """
                 INSERT INTO player_focus (user_id, focus, stroke, set_at, expires_at)
                 VALUES (5, 'Повернуться до отскока', 'forehand',
-                        '2026-09-01 12:00:00', '2026-12-01 12:00:00')
+                        '2027-09-01 12:00:00', '2027-12-01 12:00:00')
                 """
             )
             conn.execute(
                 """
                 INSERT INTO player_focus (user_id, focus, stroke, set_at, expires_at)
                 VALUES (6, 'без сегмента', NULL,
-                        '2026-09-01 12:00:00', '2026-12-01 12:00:00')
+                        '2027-09-01 12:00:00', '2027-12-01 12:00:00')
                 """
             )
             conn.commit()

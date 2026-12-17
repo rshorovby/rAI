@@ -429,6 +429,13 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         ("job_messages", "duration_sec", "INTEGER NOT NULL DEFAULT 0"),
         ("job_messages", "waveform_json", "TEXT NOT NULL DEFAULT ''"),
         ("job_messages", "telegram_message_id", "INTEGER"),
+        ("subscriptions", "coach_reviews_used", "INTEGER NOT NULL DEFAULT 0"),
+        ("subscriptions", "coach_review_credits", "INTEGER NOT NULL DEFAULT 0"),
+        ("review_jobs", "coach_review", "INTEGER NOT NULL DEFAULT 0"),
+        ("review_jobs", "coach_review_source", "TEXT NOT NULL DEFAULT ''"),
+        ("payments", "sku", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "paywall_reminder_sent_at", "TEXT"),
+        ("users", "first_coach_offer_at", "TEXT"),
     )
     for table, column, typedef in migrations:
         tables = {
@@ -2149,9 +2156,10 @@ def format_profile_for_user(user_id: int, lang: str) -> str:
 def format_history_for_user(
     user_id: int,
     lang: str = DEFAULT_LANG,
+    limit: Optional[int] = None,
 ) -> Optional[str]:
     """Возвращает историю в удобочитаемом виде для команды /history.
-    Возвращает None, если сессий нет."""
+    Возвращает None, если сессий нет. limit обрезает список для Free."""
     sessions = get_player_history(user_id)
     count = get_session_count(user_id)
     if not sessions:
@@ -2159,13 +2167,18 @@ def format_history_for_user(
 
     ui_lang = lang if lang in ("ru", "en") else DEFAULT_LANG
     lines = [t(ui_lang, "history_header", count=count)]
-    shown = sessions[-MAX_HISTORY_SESSIONS:]
+    if limit is None:
+        shown = sessions[-MAX_HISTORY_SESSIONS:]
+    else:
+        shown = sessions[-int(limit) :]
     for i, s in enumerate(shown, max(1, count - len(shown) + 1)):
         lines.append(f"*{i}. {s['created_at']}*")
         lines.append(s["summary"])
         if s["top3"]:
             lines.append(t(ui_lang, "history_priorities", top3=s["top3"]))
         lines.append("")
+    if limit is not None:
+        lines.append(t(ui_lang, "history_pro_note"))
     return "\n".join(lines).strip()
 
 
@@ -2887,6 +2900,120 @@ def count_analyses_in_period(user_id: int, since: datetime) -> int:
             """,
             (user_id, since_s),
         ).fetchone()[0]
+
+
+def count_billable_analyses(user_id: int, since: datetime) -> int:
+    """Сессии периода без самого первого разбора игрока (он вне месячной квоты)."""
+    since_s = since.strftime("%Y-%m-%d %H:%M:%S")
+    with _connect() as conn:
+        _init_db(conn)
+        return conn.execute(
+            """
+            SELECT COUNT(*) FROM player_sessions
+            WHERE user_id = ?
+              AND datetime(created_at) >= datetime(?)
+              AND id != (
+                  SELECT MIN(id) FROM player_sessions WHERE user_id = ?
+              )
+            """,
+            (user_id, since_s, user_id),
+        ).fetchone()[0]
+
+
+def list_session_stamps(user_id: int) -> list:
+    with _connect() as conn:
+        _init_db(conn)
+        rows = conn.execute(
+            """
+            SELECT id, created_at FROM player_sessions
+            WHERE user_id = ?
+            ORDER BY id ASC
+            """,
+            (int(user_id),),
+        ).fetchall()
+    return [(int(row["id"]), row["created_at"]) for row in rows]
+
+
+def player_ids_with_sessions_since(since: datetime) -> list:
+    since_s = since.strftime("%Y-%m-%d %H:%M:%S")
+    with _connect() as conn:
+        _init_db(conn)
+        rows = conn.execute(
+            """
+            SELECT DISTINCT user_id FROM player_sessions
+            WHERE datetime(created_at) >= datetime(?)
+            """,
+            (since_s,),
+        ).fetchall()
+    return [int(row["user_id"]) for row in rows]
+
+
+def has_coach_reviewed_job(user_id: int) -> bool:
+    with _connect() as conn:
+        _init_db(conn)
+        row = conn.execute(
+            """
+            SELECT 1 FROM review_jobs
+            WHERE user_id = ? AND coach_review = 1
+            LIMIT 1
+            """,
+            (int(user_id),),
+        ).fetchone()
+    return row is not None
+
+
+def earliest_review_job_id(user_id: int) -> Optional[int]:
+    with _connect() as conn:
+        _init_db(conn)
+        row = conn.execute(
+            """
+            SELECT MIN(id) AS id FROM review_jobs
+            WHERE user_id = ? AND status != 'cancelled'
+            """,
+            (int(user_id),),
+        ).fetchone()
+    if not row or row["id"] is None:
+        return None
+    return int(row["id"])
+
+
+def paywall_reminder_at(user_id: int) -> Optional[str]:
+    with _connect() as conn:
+        _init_db(conn)
+        row = conn.execute(
+            "SELECT paywall_reminder_sent_at FROM users WHERE user_id = ?",
+            (int(user_id),),
+        ).fetchone()
+    if not row:
+        return None
+    return row["paywall_reminder_sent_at"]
+
+
+def mark_paywall_reminder(user_id: int) -> None:
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _connect() as conn:
+        _init_db(conn)
+        conn.execute(
+            "UPDATE users SET paywall_reminder_sent_at = ? WHERE user_id = ?",
+            (now, int(user_id)),
+        )
+        conn.commit()
+
+
+def claim_first_coach_offer(user_id: int) -> bool:
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _connect() as conn:
+        _init_db(conn)
+        cur = conn.execute(
+            """
+            UPDATE users
+            SET first_coach_offer_at = ?
+            WHERE user_id = ? AND first_coach_offer_at IS NULL
+            """,
+            (now, int(user_id)),
+        )
+        conn.commit()
+    return cur.rowcount == 1
 
 
 def get_retention_cohorts(max_cohorts: int = 8) -> list[dict]:
@@ -3901,6 +4028,8 @@ def update_review_job(job_id: int, **fields) -> None:
         "pending_coach_action",
         "sent_at",
         "draft_text",
+        "coach_review",
+        "coach_review_source",
     }
     cols = []
     values = []

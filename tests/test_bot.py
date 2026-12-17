@@ -684,6 +684,7 @@ def test_quota_blocks_when_exhausted(tmp_path):
         )
         storage.save_session(88, "## Краткое резюме\na\n")
         storage.save_session(88, "## Краткое резюме\nb\n")
+        storage.save_session(88, "## Краткое резюме\nc\n")
         assert not billing.has_quota(88)
 
         update = MagicMock()
@@ -712,7 +713,10 @@ def test_quota_blocks_when_exhausted(tmp_path):
         asyncio.run(_run())
         assert update.message.reply_text.await_count == 1
         text = update.message.reply_text.await_args.args[0]
-        assert "лимит" in text.lower()
+        assert "закончились" in text.lower()
+        markup = update.message.reply_text.await_args.kwargs["reply_markup"]
+        callbacks = {btn.callback_data for row in markup.inline_keyboard for btn in row}
+        assert callbacks == {"pay:ai_pro", "pay:coach_pro"}
 
 
 def test_coach_action_callback_sets_fix_mode(tmp_path):
@@ -1309,13 +1313,17 @@ def test_link_command_sends_code_with_open_app_button():
     update.message.from_user.id = 7
     context = MagicMock()
     context.args = []
-    with patch("bot._lang_from_update", return_value="en"), patch(
-        "bot._touch_user", new=AsyncMock(return_value=5)
-    ), patch("storage.is_trainer", return_value=False), patch(
-        "storage.create_link_code", return_value="ZZZZ9999"
+    with (
+        patch("bot._lang_from_update", return_value="en"),
+        patch("bot._touch_user", new=AsyncMock(return_value=5)),
+        patch("storage.is_trainer", return_value=False),
+        patch("storage.create_link_code", return_value="ZZZZ9999"),
     ):
         asyncio.run(link_command(update, context))
 
     args, kwargs = update.message.reply_text.call_args
     assert "ZZZZ9999" in args[0]
-    assert kwargs["reply_markup"].inline_keyboard[0][0].url == "https://advantace.app/l/ZZZZ9999"
+    assert (
+        kwargs["reply_markup"].inline_keyboard[0][0].url
+        == "https://advantace.app/l/ZZZZ9999"
+    )

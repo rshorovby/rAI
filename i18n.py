@@ -189,12 +189,45 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "через /link."
         ),
         "btn_upgrade_pro": "⭐ Открыть Pro",
-        "paywall_text": (
-            "🔒 *Лимит разборов исчерпан*\n\n"
-            "В этом месяце использовано {used} из {limit}.\n"
-            "Pro даёт больше разборов, память прогресса и фокус недели.\n\n"
-            "Оплата через Telegram Stars — одним нажатием."
+        "btn_buy_ai_pro": "🎾 AI Pro — 300 Stars",
+        "btn_buy_coach_pro": "🏆 Pro + Тренер — 850 Stars",
+        "btn_buy_coach_one": "Разобрать с тренером — 250 Stars",
+        "offer_after_first_coach": (
+            "Тренер посмотрел твоё первое видео и оставил комментарий — надеемся, он помог.\n\n"
+            "Дальше можно продолжать так:\n\n"
+            "🎾 AI Pro — 300 Stars в месяц\n"
+            "До 30 AI-разборов, «копнуть глубже» по каждому замечанию, вопросы по разбору, "
+            "фокус недели, прогресс и полная история.\n\n"
+            "🏆 Pro + Тренер — 850 Stars в месяц\n"
+            "Всё из AI Pro и 4 разбора с комментариями тренера каждый месяц.\n\n"
+            "Бесплатно остаётся 2 AI-разбора в месяц. Выбирай, когда будешь готов."
         ),
+        "paywall_coach": (
+            "Это видео разобрал AI — разбор уже у тебя выше.\n\n"
+            "Комментарии тренера к следующим видео входят в Pro + Тренер: "
+            "850 Stars в месяц, 4 разбора с тренером, плюс всё из AI Pro.\n\n"
+            "Если подписка пока не нужна, можно заказать один разбор тренера за 250 Stars."
+        ),
+        "paywall_deep": (
+            "«Копнуть глубже», вопросы по разбору, фокус недели и прогресс входят в "
+            "AI Pro — 300 Stars в месяц.\n\n"
+            "В AI Pro также до 30 AI-разборов в месяц и полная история. Если хочешь ещё "
+            "и комментарии тренера, есть Pro + Тренер за 850 Stars в месяц."
+        ),
+        "paywall_text": (
+            "Бесплатные разборы в этом месяце закончились: использовано {used} из {limit}. "
+            "Новые бесплатные разборы откроются {reset}.\n\n"
+            "🎾 AI Pro — 300 Stars в месяц: до 30 AI-разборов, «копнуть глубже», "
+            "фокус недели, прогресс и полная история.\n"
+            "🏆 Pro + Тренер — 850 Stars в месяц: всё из AI Pro и 4 разбора "
+            "с комментариями тренера."
+        ),
+        "coach_credit_added": (
+            "✅ Кредит на разбор тренера добавлен — он не сгорает в конце месяца. "
+            "Отправьте видео, когда будете готовы."
+        ),
+        "beta_gift_granted": "🎁 Вам открыт тариф {plan} на {months} мес.",
+        "history_pro_note": "Полная история разборов — в AI Pro.",
         "video_too_long": (
             "Видео длиннее {max_sec} сек. Бот анализирует технику конкретного "
             "элемента, поэтому хватит 2–3 повторений удара. "
@@ -202,9 +235,11 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "plan_status": (
             "📦 *Тариф: {plan}*\n\n"
-            "• Разборы в этом месяце: {used}/{limit} (осталось {left})\n"
+            "• AI-разборы в этом месяце: {used}/{limit} (осталось {left})\n"
+            "• Разборы тренера в периоде: {coach_left}\n"
+            "• Кредиты разовых разборов: {coach_credits}\n"
             "• Сброс квоты: {reset}\n"
-            "• Pro действует до: {expires}"
+            "• Подписка до: {expires}"
         ),
         "plan_status_open": (
             "🎾 *Открытая бета*\n\n"
@@ -233,9 +268,21 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "invoice_description": (
             "Больше разборов, фокус недели, память прогресса и упражнения."
         ),
+        "invoice_title_ai_pro": "AdvantAce AI Pro — 1 месяц",
+        "invoice_description_ai_pro": (
+            "До 30 AI-разборов, «копнуть глубже», фокус недели, прогресс и полная история."
+        ),
+        "invoice_title_coach_pro": "AdvantAce Pro + Тренер — 1 месяц",
+        "invoice_description_coach_pro": (
+            "Всё из AI Pro и 4 разбора с комментариями тренера."
+        ),
+        "invoice_title_coach_one": "Разбор с тренером",
+        "invoice_description_coach_one": (
+            "Один комментарий тренера к видео. Кредит не сгорает в конце месяца."
+        ),
         "payment_success": (
-            "✅ *Pro активирован!*\n\n"
-            "Лимит разборов увеличен. Отправьте видео — продолжим."
+            "✅ *Тариф активирован!*\n\n"
+            "Лимит разборов обновлён. Отправьте видео — продолжим."
         ),
         "subscription_expiring": (
             "⏳ Pro заканчивается {expires}.\n"
@@ -924,12 +971,46 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "app via /link."
         ),
         "btn_upgrade_pro": "⭐ Unlock Pro",
-        "paywall_text": (
-            "🔒 *Analysis limit reached*\n\n"
-            "This month you used {used} of {limit}.\n"
-            "Pro unlocks more analyses, weekly focus, and progress memory.\n\n"
-            "Pay with Telegram Stars in one tap."
+        "btn_buy_ai_pro": "🎾 AI Pro — 300 Stars",
+        "btn_buy_coach_pro": "🏆 Pro + Coach — 850 Stars",
+        "btn_buy_coach_one": "Coach review — 250 Stars",
+        "offer_after_first_coach": (
+            "The coach watched your first video and left a comment — we hope it helped.\n\n"
+            "You can continue like this:\n\n"
+            "🎾 AI Pro — 300 Stars per month\n"
+            "Up to 30 AI analyses, “go deeper” on every note, questions about the analysis, "
+            "weekly focus, progress, and full history.\n\n"
+            "🏆 Pro + Coach — 850 Stars per month\n"
+            "Everything in AI Pro plus 4 analyses with coach comments each month.\n\n"
+            "Free stays at 2 AI analyses per month. Choose when you're ready."
         ),
+        "paywall_coach": (
+            "AI analyzed this video — the analysis is already above.\n\n"
+            "Coach comments on the next videos are included in Pro + Coach: "
+            "850 Stars per month, 4 coach analyses, plus everything in AI Pro.\n\n"
+            "If you don't need a subscription yet, you can order one coach analysis "
+            "for 250 Stars."
+        ),
+        "paywall_deep": (
+            "“Go deeper”, questions about the analysis, weekly focus, and progress "
+            "are included in AI Pro — 300 Stars per month.\n\n"
+            "AI Pro also includes up to 30 AI analyses a month and full history. "
+            "If you also want coach comments, there's Pro + Coach for 850 Stars per month."
+        ),
+        "paywall_text": (
+            "Free analyses for this month are used up: {used} of {limit}. "
+            "New free analyses open on {reset}.\n\n"
+            "🎾 AI Pro — 300 Stars per month: up to 30 AI analyses, “go deeper”, "
+            "weekly focus, progress, and full history.\n"
+            "🏆 Pro + Coach — 850 Stars per month: everything in AI Pro plus "
+            "4 analyses with coach comments."
+        ),
+        "coach_credit_added": (
+            "✅ A coach-review credit was added — it does not expire at the end of "
+            "the month. Send a video when you're ready."
+        ),
+        "beta_gift_granted": "🎁 {plan} is unlocked for {months} month(s).",
+        "history_pro_note": "Full analysis history is included in AI Pro.",
         "video_too_long": (
             "Video is longer than {max_sec}s. The bot analyzes the technique of "
             "one specific element, so 2–3 repetitions of the stroke are enough. "
@@ -937,9 +1018,11 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "plan_status": (
             "📦 *Plan: {plan}*\n\n"
-            "• Analyses this month: {used}/{limit} ({left} left)\n"
+            "• AI analyses this month: {used}/{limit} ({left} left)\n"
+            "• Coach reviews this period: {coach_left}\n"
+            "• Single-review credits: {coach_credits}\n"
             "• Quota resets: {reset}\n"
-            "• Pro valid until: {expires}"
+            "• Subscription until: {expires}"
         ),
         "plan_status_open": (
             "🎾 *Open beta*\n\n"
@@ -968,9 +1051,21 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "invoice_description": (
             "More analyses, weekly focus, progress memory, and drills."
         ),
+        "invoice_title_ai_pro": "AdvantAce AI Pro — 1 month",
+        "invoice_description_ai_pro": (
+            "Up to 30 AI analyses, go deeper, weekly focus, progress, and full history."
+        ),
+        "invoice_title_coach_pro": "AdvantAce Pro + Coach — 1 month",
+        "invoice_description_coach_pro": (
+            "Everything in AI Pro plus 4 analyses with coach comments."
+        ),
+        "invoice_title_coach_one": "Coach review",
+        "invoice_description_coach_one": (
+            "One coach comment on a video. The credit does not expire at month end."
+        ),
         "payment_success": (
-            "✅ *Pro activated!*\n\n"
-            "Your analysis limit is higher. Send a video to continue."
+            "✅ *Plan activated!*\n\n"
+            "Your analysis limit is updated. Send a video to continue."
         ),
         "subscription_expiring": (
             "⏳ Pro ends on {expires}.\n" "Renew to keep your higher analysis limit."

@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+import billing
 import coach_media
 import drills
 import services
@@ -202,6 +203,20 @@ def _profile_public(profile: Optional[dict]) -> Optional[dict]:
     }
 
 
+def _plan_payload(player_id: int) -> dict:
+    info = billing.get_plan(player_id)
+    return {
+        "tier": info.tier,
+        "analyses_left": info.analyses_left,
+        "coach_reviews_left": info.coach_reviews_left,
+        "coach_credits": info.coach_credits,
+        "deep_enabled": info.deep_enabled,
+        "history_limit": info.history_limit,
+        "expires_at": info.expires_at,
+        "monetization_enabled": info.monetization_enabled,
+    }
+
+
 def _me_json(player_id: int, language_code: str = "") -> dict:
     lang = language_code or storage.player_language_code(player_id)
     return {
@@ -211,7 +226,14 @@ def _me_json(player_id: int, language_code: str = "") -> dict:
         "display_name": storage.public_display_name(player_id),
         "ntrp": services.player_ntrp(player_id),
         "profile": _profile_public(storage.get_player_profile(player_id)),
+        "plan": _plan_payload(player_id),
     }
+
+
+def _plan_required(player_id: int) -> Optional[JSONResponse]:
+    if billing.deep_enabled(player_id):
+        return None
+    return JSONResponse({"error": "plan_required"}, status_code=403)
 
 
 def _parse_job_intake(form) -> tuple:
@@ -444,7 +466,16 @@ def create_app(
             return JSONResponse({"error": "video required"}, status_code=400)
         stroke, strokes, look, comment, language_code = _parse_job_intake(form)
         if not services.has_quota(player_id):
-            return JSONResponse({"error": "quota"}, status_code=403)
+            info = services.get_plan(player_id)
+            return JSONResponse(
+                {
+                    "error": "quota",
+                    "reason": "monthly_limit",
+                    "analyses_left": info.analyses_left,
+                    "reset": info.reset_at.strftime("%Y-%m-%d"),
+                },
+                status_code=403,
+            )
         suffix = ".mp4"
         filename = getattr(upload, "filename", "") or ""
         if "." in filename:
@@ -483,6 +514,7 @@ def create_app(
             job = storage.get_review_job(job_id)
             background = None
             if after_ios_job is not None:
+
                 async def _after_forum() -> None:
                     try:
                         await after_ios_job(job_id, player_id, path)
@@ -505,7 +537,15 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=401)
         open_only = request.query_params.get("open") == "1"
         jobs = storage.list_player_jobs(player_id, open_only=open_only)
-        return JSONResponse({"jobs": [_job_json(j) for j in jobs]})
+        more_locked = False
+        if not open_only:
+            limit = billing.get_plan(player_id).history_limit
+            if limit is not None:
+                more_locked = True
+                jobs = jobs[:limit]
+        return JSONResponse(
+            {"jobs": [_job_json(j) for j in jobs], "more_locked": more_locked}
+        )
 
     async def get_job(request: Request) -> Response:
         try:
@@ -523,15 +563,27 @@ def create_app(
             player_id = _bearer_player(request)
         except AuthError as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
-        return JSONResponse(services.dossier_payload(player_id))
+        if billing.MONETIZATION_ENABLED and billing.get_plan(player_id).tier == (
+            billing.PLAN_FREE
+        ):
+            return JSONResponse(
+                {"locked": True, "player": {"locked": True}, "segments": []}
+            )
+        payload = services.dossier_payload(player_id)
+        payload["locked"] = False
+        return JSONResponse(payload)
 
     async def progress(request: Request) -> Response:
         try:
             player_id = _bearer_player(request)
         except AuthError as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
+        if billing.MONETIZATION_ENABLED and billing.get_plan(player_id).tier == (
+            billing.PLAN_FREE
+        ):
+            return JSONResponse({"locked": True, "rows": []})
         rows = services.progress_scores(player_id, 90)
-        return JSONResponse({"rows": rows})
+        return JSONResponse({"locked": False, "rows": rows})
 
     async def device_tokens(request: Request) -> Response:
         try:
@@ -554,6 +606,9 @@ def create_app(
         job = storage.get_review_job(job_id)
         if not job or int(job["user_id"]) != player_id:
             return JSONResponse({"error": "not found"}, status_code=404)
+        locked = _plan_required(player_id)
+        if locked is not None:
+            return locked
         try:
             body = await request.json()
         except Exception:
@@ -652,7 +707,13 @@ def create_app(
         if not report:
             return JSONResponse({"error": "not found"}, status_code=404)
         job_id = int(job["id"])
+        if target == "ai":
+            locked = _plan_required(player_id)
+            if locked is not None:
+                return locked
         if target == "coach":
+            if not billing.coach_message_allowed(player_id, job):
+                return JSONResponse({"error": "plan_required"}, status_code=403)
             if forward_to_coach is None:
                 return JSONResponse({"error": "coach unavailable"}, status_code=503)
             try:
