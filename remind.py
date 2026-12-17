@@ -5,8 +5,9 @@ import asyncio
 import logging
 import sys
 
-from telegram import Bot
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 
+import billing
 import cabinet
 import identity
 import practice
@@ -237,6 +238,61 @@ async def run_practice_nudges() -> tuple[int, int]:
     return pre_sent, post_sent
 
 
+def _paywall_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    t(lang, "btn_buy_ai_pro"), callback_data="pay:ai_pro"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    t(lang, "btn_buy_coach_pro"), callback_data="pay:coach_pro"
+                )
+            ],
+        ]
+    )
+
+
+async def run_paywall_reminders() -> int:
+    """Одно мягкое напоминание Free, которые упёрлись в лимит >= 3 дней назад."""
+    if not billing.MONETIZATION_ENABLED:
+        logger.info("Монетизация выключена — paywall-напоминания пропущены")
+        return 0
+    settings = load_settings()
+    bot = Bot(settings.telegram_token)
+    sent = 0
+    for row in billing.free_users_over_quota(3):
+        user_id = int(row["user_id"])
+        chat_id = identity.telegram_id_for(user_id)
+        if chat_id is None:
+            logger.warning("paywall: нет telegram identity player_id=%s", user_id)
+            continue
+        lang = _ui_lang(row.get("language_code") or "")
+        reset = row["reset_at"].strftime("%Y-%m-%d")
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=t(
+                    lang,
+                    "paywall_text",
+                    used=row["used"],
+                    limit=row["limit"],
+                    reset=reset,
+                ),
+                reply_markup=_paywall_keyboard(lang),
+            )
+            storage.mark_paywall_reminder(user_id)
+            sent += 1
+            logger.info("Paywall-напоминание отправлено user_id=%s", user_id)
+        except Exception:
+            logger.exception(
+                "Не удалось отправить paywall-напоминание user_id=%s", user_id
+            )
+    return sent
+
+
 async def run_review_fallbacks(hours: int = 24) -> int:
     """Через N часов без ревью тренера — отправить AI с пометкой."""
     from bot import _deliver_review_to_player
@@ -363,6 +419,8 @@ def main() -> None:
             mode = "review"
         elif arg == "survey":
             mode = "survey"
+        elif arg == "paywall":
+            mode = "paywall"
         else:
             days = int(arg)
     if mode == "digest":
@@ -378,6 +436,9 @@ def main() -> None:
         no_video, no_onboarding = asyncio.run(run_all_surveys(24))
         print(f"No-video surveys: {no_video}")
         print(f"No-onboarding surveys: {no_onboarding}")
+    elif mode == "paywall":
+        count = asyncio.run(run_paywall_reminders())
+        print(f"Paywall-напоминаний: {count}")
     else:
         count = asyncio.run(run_reminders(days))
         print(f"Отправлено напоминаний: {count}")

@@ -17,7 +17,6 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Optional
 
 from eval_gemini4_lab import (
     GEMINI4_MAX_OUTPUT_TOKENS,
@@ -120,11 +119,41 @@ def filter_drills_for_stroke(catalog: str, stroke: str) -> str:
     """Оставляет только релевантные выбранному удару и базовые общие дриллы."""
     include_by_stroke = {
         "serve": {"serve", "toss", "balance"},
-        "forehand": {"forehand", "contact", "footwork", "balance", "timing", "unit-turn", "weight-transfer", "stance", "preparation", "recovery", "wrist"},
+        "forehand": {
+            "forehand",
+            "contact",
+            "footwork",
+            "balance",
+            "timing",
+            "unit-turn",
+            "weight-transfer",
+            "stance",
+            "preparation",
+            "recovery",
+            "wrist",
+        },
     }
     exclude_by_stroke = {
-        "serve": {"forehand", "backhand", "volley", "slice", "1hbh", "2hbh", "return", "rally"},
-        "forehand": {"serve", "backhand", "volley", "slice", "1hbh", "2hbh", "return", "transition"},
+        "serve": {
+            "forehand",
+            "backhand",
+            "volley",
+            "slice",
+            "1hbh",
+            "2hbh",
+            "return",
+            "rally",
+        },
+        "forehand": {
+            "serve",
+            "backhand",
+            "volley",
+            "slice",
+            "1hbh",
+            "2hbh",
+            "return",
+            "transition",
+        },
     }
     inc = include_by_stroke.get(stroke, set())
     exc = exclude_by_stroke.get(stroke, set())
@@ -149,7 +178,11 @@ def _serve_standard_ru(hand: str) -> str:
             "Все стороны в разборе называй строго для левши."
         )
         hit_arm, toss_arm, hit_sh, toss_sh, finish_side = (
-            "левая", "правая", "левое плечо", "правое плечо", "справа от корпуса"
+            "левая",
+            "правая",
+            "левое плечо",
+            "правое плечо",
+            "справа от корпуса",
         )
     else:
         hand_note = (
@@ -157,7 +190,11 @@ def _serve_standard_ru(hand: str) -> str:
             "приземление в корт на левую ногу, проводка уходит в левую сторону корпуса."
         )
         hit_arm, toss_arm, hit_sh, toss_sh, finish_side = (
-            "правая", "левая", "правое плечо", "левое плечо", "слева от корпуса"
+            "правая",
+            "левая",
+            "правое плечо",
+            "левое плечо",
+            "слева от корпуса",
         )
 
     return f"""\
@@ -304,7 +341,11 @@ def main() -> int:
     from google.genai import types
 
     import drills
-    from analysis_schema import build_response_schema, drill_ids_from_catalog, to_sdk_schema
+    from analysis_schema import (
+        build_response_schema,
+        drill_ids_from_catalog,
+        to_sdk_schema,
+    )
     from config import load_settings
     from eval_fps_lab import video_context_for
     from pricing import usage_from_response
@@ -373,7 +414,7 @@ def main() -> int:
             cached_total = 0
             started = time.perf_counter()
 
-            def generate():
+            def generate(part=part, user_prompt=user_prompt, gen_config=gen_config):
                 nonlocal cached_total
                 response = client.models.generate_content(
                     model=model,

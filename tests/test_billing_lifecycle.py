@@ -24,7 +24,7 @@ def test_expire_after_grace(tmp_path):
             )
             conn.commit()
         expired = billing.expire_subscriptions()
-        assert 9 in expired
+        assert {"user_id": 9, "plan": billing.PLAN_AI_PRO} in expired
         assert not billing.is_pro(9)
 
 

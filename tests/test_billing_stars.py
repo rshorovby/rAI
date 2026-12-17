@@ -11,7 +11,10 @@ def _tmp_db(tmp_path: Path):
 
 def test_precheckout_payload_matches_user():
     payload = billing.stars_payload(55)
-    assert billing.parse_stars_payload(payload) == 55
+    parsed = billing.parse_stars_payload(payload)
+    assert parsed is not None
+    assert parsed.player_id == 55
+    assert parsed.sku == billing.SKU_AI_PRO
 
 
 def test_successful_payment_grants_once(tmp_path):

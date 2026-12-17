@@ -211,7 +211,7 @@ def test_dossier_endpoint(tmp_path):
         assert dossier.status_code == 200
         body = dossier.json()
         assert "player" in body and "segments" in body
-        assert len(body["segments"]) == 6
+        assert len(body["segments"]) == len(services.COVERAGE_SEGMENTS)
         serve = next(s for s in body["segments"] if s["id"] == "serve")
         assert serve["coverage_pending"] > 0
         assert serve["job_count_pending"] == 1

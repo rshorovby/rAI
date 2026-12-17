@@ -291,17 +291,13 @@ def test_voice_media_endpoint_and_job_summary_access_control(tmp_path):
         assert item["text"] == "Слушай с 5 секунды"
         assert item["audio"] == {"duration_sec": 19, "waveform": [0.2, 0.8, 0.5]}
 
-        media_res = client.get(
-            f"/v1/jobs/{job_id}/media/{msg_id}", headers=headers
-        )
+        media_res = client.get(f"/v1/jobs/{job_id}/media/{msg_id}", headers=headers)
         assert media_res.status_code == 200
         assert media_res.content == payload
         assert "audio/mp4" in media_res.headers["content-type"]
 
         # Другой игрок не может скачать чужое голосовое
-        denied = client.get(
-            f"/v1/jobs/{job_id}/media/{msg_id}", headers=other_headers
-        )
+        denied = client.get(f"/v1/jobs/{job_id}/media/{msg_id}", headers=other_headers)
         assert denied.status_code == 404
 
         # Удаление аккаунта чистит и аудиофайл
@@ -396,7 +392,9 @@ def test_coach_forum_voice_end_to_end_to_ios_http(tmp_path):
 
         settings = _forum_settings()
         voice = SimpleNamespace(file_id="tg-voice-1", duration=2)
-        update = _coach_update(voice=voice, caption="Послушай про локоть", message_id=955)
+        update = _coach_update(
+            voice=voice, caption="Послушай про локоть", message_id=955
+        )
         context = _coach_context(settings)
         context.bot.get_file = AsyncMock(return_value=tg_file)
 
@@ -404,7 +402,9 @@ def test_coach_forum_voice_end_to_end_to_ios_http(tmp_path):
         reply_text = update.message.reply_text.await_args.args[0]
         assert "iOS" in reply_text
 
-        msgs = client.get(f"/v1/jobs/{job_id}/messages", headers=headers).json()["messages"]
+        msgs = client.get(f"/v1/jobs/{job_id}/messages", headers=headers).json()[
+            "messages"
+        ]
         assert len(msgs) == 1
         msg = msgs[0]
         assert msg["role"] == "coach"
@@ -413,9 +413,7 @@ def test_coach_forum_voice_end_to_end_to_ios_http(tmp_path):
         assert msg["audio"]["duration_sec"] == 2
         assert len(msg["audio"]["waveform"]) > 0
 
-        media_res = client.get(
-            f"/v1/jobs/{job_id}/media/{msg['id']}", headers=headers
-        )
+        media_res = client.get(f"/v1/jobs/{job_id}/media/{msg['id']}", headers=headers)
         assert media_res.status_code == 200
         assert len(media_res.content) > 100
 
