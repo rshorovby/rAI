@@ -19,6 +19,11 @@ EVENT_PRACTICE_DATE_SET = "practice_date_set"
 EVENT_PRACTICE_PRE_SENT = "practice_pre_sent"
 EVENT_PRACTICE_POST_SENT = "practice_post_sent"
 EVENT_PRACTICE_POST_ANSWERED = "practice_post_answered"
+EVENT_REVIEW_QUEUED = "review_queued"
+EVENT_REVIEW_SENT_COACH = "review_sent_coach"
+EVENT_REVIEW_SENT_FALLBACK = "review_sent_fallback"
+EVENT_SURVEY_SENT = "survey_sent"
+EVENT_SURVEY_COMPLETED = "survey_completed"
 
 ALL_EVENT_TYPES = (
     EVENT_ONBOARDING_STARTED,
@@ -40,6 +45,11 @@ ALL_EVENT_TYPES = (
     EVENT_PRACTICE_PRE_SENT,
     EVENT_PRACTICE_POST_SENT,
     EVENT_PRACTICE_POST_ANSWERED,
+    EVENT_REVIEW_QUEUED,
+    EVENT_REVIEW_SENT_COACH,
+    EVENT_REVIEW_SENT_FALLBACK,
+    EVENT_SURVEY_SENT,
+    EVENT_SURVEY_COMPLETED,
 )
 
 
@@ -70,9 +80,10 @@ def format_analytics_report(data: dict) -> str:
     invoices = data["events"].get(EVENT_INVOICE_SENT, 0)
     payments = data["events"].get(EVENT_PAYMENT_SUCCESS, 0)
     expired = data["events"].get(EVENT_SUBSCRIPTION_EXPIRED, 0)
+    evals = data.get("coach_evals") or {}
 
     lines = [
-        "📊 RallyAI — статистика",
+        "📊 AdvantAce — статистика",
         "",
         "Пользователи",
         f"• Нажали /start: {users}",
@@ -100,6 +111,10 @@ def format_analytics_report(data: dict) -> str:
         f"• 👍 Полезно: {fb_pos} ({_pct(fb_pos, fb_total)})",
         f"• 👎 Не помогло: {fb_neg} ({_pct(fb_neg, fb_total)})",
         f"• ✅ Понятно что делать: {fb_clear} ({_pct(fb_clear, fb_total)})",
+        "",
+        "Эталон тренера (ИИ)",
+        f"• Правок сохранено: {evals.get('with_delta', 0)}",
+        f"• Всего записей: {evals.get('total', 0)}",
         "",
         "Напоминания",
         f"• Отправлено: {reminders}",
@@ -155,3 +170,33 @@ def format_analytics_report(data: dict) -> str:
             )
 
     return "\n".join(lines)
+
+
+def format_daly_report(data: dict) -> str:
+    new_today = int(data.get("new_analyzers_today") or 0)
+    new_suffix = f" (+{new_today} сегодня)" if new_today else ""
+    return "\n".join(
+        [
+            "📈 AdvantAce — daily",
+            "",
+            "Пользователи",
+            f"• С ≥1 разбором: {data.get('users_with_analysis', 0)}{new_suffix}",
+            f"• Активны: {data.get('active_7d', 0)} за 7д / "
+            f"{data.get('active_30d', 0)} за 30д",
+            f"• С 2+ разборами: {data.get('users_2plus', 0)}",
+            "",
+            "Видео",
+            f"• Сегодня: {data.get('videos_today', 0)}",
+            f"• За 7 дней: {data.get('videos_7d', 0)}",
+            f"• Всего: {data.get('videos_total', 0)}",
+            "",
+            "Разборы",
+            f"• Сегодня: {data.get('analyses_today', 0)}",
+            f"• За 7 дней: {data.get('analyses_7d', 0)}",
+            f"• Всего: {data.get('analyses_total', 0)}",
+            "",
+            "Вернулись с новым разбором",
+            f"• За неделю: {data.get('returned_7d', 0)}",
+            f"• За месяц: {data.get('returned_30d', 0)}",
+        ]
+    )

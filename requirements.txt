@@ -1,5 +1,10 @@
-python-telegram-bot==21.10
-google-genai==1.10.0
+python-telegram-bot==22.8
+google-genai==3.6.1
 python-dotenv==1.1.0
-mediapipe==0.10.35
-opencv-python-headless==4.10.0.84
+starlette==0.41.3
+uvicorn==0.32.1
+python-multipart==0.0.17
+PyJWT==2.9.0
+cryptography==43.0.3
+mediapipe==1.2.3
+numpy==2.0.2

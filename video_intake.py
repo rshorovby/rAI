@@ -1,4 +1,4 @@
-"""Уточнение перед разбором: что на видео и на чём сфокусироваться."""
+"""Уточнение перед разбором: какой удар на видео."""
 
 from typing import Any, Optional
 
@@ -9,26 +9,23 @@ from i18n import t
 INTAKE_KEY = "video_intake"
 INTAKE_ANSWERS_KEY = "video_intake_answers"
 
-STEPS = ("stroke", "look")
+STEPS = ("stroke", "serve_type")
 
 STROKE_KEYS = (
     "forehand",
     "backhand",
+    "slice",
     "serve",
     "volley",
     "footwork",
     "rally",
 )
-LOOK_KEYS = (
-    "technique",
-    "footwork",
-    "contact",
-    "general",
-)
+
+SERVE_TYPE_KEYS = ("flat", "slice", "kick", "unsure")
 
 _STEP_OPTIONS = {
     "stroke": STROKE_KEYS,
-    "look": LOOK_KEYS,
+    "serve_type": SERVE_TYPE_KEYS,
 }
 
 
@@ -58,14 +55,12 @@ def get_intake_answers(user_data: dict) -> dict:
 
 def advance_intake_step(user_data: dict) -> Optional[str]:
     current = get_intake_step(user_data)
-    if not current:
+    if current != "stroke":
         return None
-    idx = STEPS.index(current)
-    if idx + 1 >= len(STEPS):
+    if get_intake_answers(user_data).get("stroke") != "serve":
         return None
-    next_step = STEPS[idx + 1]
-    user_data[INTAKE_KEY] = {"step": next_step}
-    return next_step
+    user_data[INTAKE_KEY] = {"step": "serve_type"}
+    return "serve_type"
 
 
 def is_intake_skip_text(lang: str, text: str) -> bool:
@@ -95,30 +90,22 @@ def intake_value_label(lang: str, field: str, value: Optional[str]) -> str:
 def intake_keyboard(lang: str, step: str) -> ReplyKeyboardMarkup:
     rows: list[list[KeyboardButton]] = []
     if step == "stroke":
+        keys = list(STROKE_KEYS)
         rows = [
             [
-                KeyboardButton(intake_option_label(lang, step, STROKE_KEYS[0])),
-                KeyboardButton(intake_option_label(lang, step, STROKE_KEYS[1])),
-            ],
-            [
-                KeyboardButton(intake_option_label(lang, step, STROKE_KEYS[2])),
-                KeyboardButton(intake_option_label(lang, step, STROKE_KEYS[3])),
-            ],
-            [
-                KeyboardButton(intake_option_label(lang, step, STROKE_KEYS[4])),
-                KeyboardButton(intake_option_label(lang, step, STROKE_KEYS[5])),
-            ],
+                KeyboardButton(intake_option_label(lang, step, key))
+                for key in keys[i : i + 2]
+            ]
+            for i in range(0, len(keys), 2)
         ]
-    elif step == "look":
+    elif step == "serve_type":
+        keys = list(SERVE_TYPE_KEYS)
         rows = [
             [
-                KeyboardButton(intake_option_label(lang, step, LOOK_KEYS[0])),
-                KeyboardButton(intake_option_label(lang, step, LOOK_KEYS[1])),
-            ],
-            [
-                KeyboardButton(intake_option_label(lang, step, LOOK_KEYS[2])),
-                KeyboardButton(intake_option_label(lang, step, LOOK_KEYS[3])),
-            ],
+                KeyboardButton(intake_option_label(lang, step, key))
+                for key in keys[i : i + 2]
+            ]
+            for i in range(0, len(keys), 2)
         ]
 
     rows.append([KeyboardButton(t(lang, "vi_skip"))])
@@ -126,7 +113,11 @@ def intake_keyboard(lang: str, step: str) -> ReplyKeyboardMarkup:
 
 
 def build_video_context(answers: dict[str, Any]) -> dict[str, Optional[str]]:
-    return {
+    context: dict[str, Optional[str]] = {
         "stroke": answers.get("stroke"),
         "look": answers.get("look"),
     }
+    serve_type = answers.get("serve_type")
+    if serve_type:
+        context["serve_type"] = serve_type
+    return context

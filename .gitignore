@@ -24,6 +24,8 @@ data/
 *.mov
 *.webm
 tmp/
+eval_out/
+logs/
 
 # IDE / ОС
 .DS_Store

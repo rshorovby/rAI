@@ -8,6 +8,7 @@ from wiki_context import (
     build_knowledge_block,
     knowledge_slugs_for_tests,
     pages_for_stroke,
+    pages_for_strokes,
 )
 
 
@@ -16,6 +17,13 @@ def test_pages_for_forehand_include_policy_and_stroke():
     assert pages[0] == "policy-modern-defaults.md"
     assert "wiki/strokes/forehand.md" in pages
     assert "wiki/concepts/gradual-acceleration.md" in pages
+
+
+def test_pages_for_serve_omit_grip():
+    pages = pages_for_stroke("serve")
+    assert "wiki/strokes/serve.md" in pages
+    assert "wiki/concepts/grip.md" not in pages
+    assert "wiki/concepts/ground-force.md" in pages
 
 
 def test_pages_for_backhand_include_2h():
@@ -28,6 +36,18 @@ def test_unknown_stroke_falls_back_to_footwork():
     pages = pages_for_stroke("unknown")
     assert "wiki/concepts/footwork.md" in pages
     assert pages[0] == "policy-modern-defaults.md"
+
+
+def test_general_and_multi_pages():
+    general = pages_for_stroke("general")
+    assert general[0] == "policy-modern-defaults.md"
+    assert "wiki/concepts/contact-point.md" in general
+    assert "wiki/strokes/forehand.md" not in general
+    empty = pages_for_strokes([])
+    assert empty == general
+    both = pages_for_strokes(["forehand", "serve"])
+    assert "wiki/strokes/forehand.md" in both
+    assert "wiki/strokes/serve.md" in both
 
 
 def test_knowledge_block_ru_contains_marker():
@@ -100,7 +120,8 @@ def test_unverified_page_skipped(tmp_path: Path):
     )
     block = build_knowledge_block("serve", "en", root=tmp_path)
     assert "Secret serve" not in block
-    assert "Grip ok" in block
+    assert "Grip ok" not in block
+    assert "GF ok" in block
 
 
 def test_system_prompt_includes_knowledge():
@@ -117,3 +138,10 @@ def test_follow_up_prompt_includes_knowledge():
 
 def test_knowledge_slugs_helper():
     assert "policy-modern-defaults.md" in knowledge_slugs_for_tests("volley")
+
+
+def test_chronic_tag_is_placed_before_later_concepts():
+    block = build_knowledge_block("forehand", "ru", chronic_tags=["split-step"])
+    assert "### split-step" in block
+    if "### hip-rotation" in block:
+        assert block.find("### split-step") < block.find("### hip-rotation")

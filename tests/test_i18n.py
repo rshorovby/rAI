@@ -1,4 +1,5 @@
 from i18n import (
+    bot_language,
     language_instruction,
     normalize_language_code,
     resolve_ui_lang,
@@ -21,6 +22,13 @@ def test_resolve_ui_lang():
     assert resolve_ui_lang(None) == "en"
 
 
+def test_bot_language_defaults_to_russian():
+    assert bot_language(None) == "ru"
+    assert bot_language("") == "ru"
+    assert bot_language("en") == "en"
+    assert bot_language("ru") == "ru"
+
+
 def test_language_instruction_unknown():
     text = language_instruction("de")
     assert "German" in text
@@ -34,8 +42,8 @@ def test_sync_user_lang():
 
 
 def test_t_russian_and_english():
-    assert "теннис" in t("ru", "welcome").lower()
-    assert "tennis" in t("en", "welcome").lower()
+    assert "видео" in t("ru", "welcome").lower()
+    assert "video" in t("en", "welcome").lower()
 
 
 def test_t_unknown_lang_falls_back_to_en():

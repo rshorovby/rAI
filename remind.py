@@ -7,7 +7,10 @@ import sys
 
 from telegram import Bot
 
+import cabinet
+import identity
 import practice
+import review
 import storage
 from analytics import (
     EVENT_PRACTICE_POST_SENT,
@@ -17,12 +20,50 @@ from analytics import (
 from config import load_settings
 from i18n import normalize_language_code, t
 from practice import keyboard_post_checkin, keyboard_pre_nudge
+from video_intake import intake_value_label
 
 logger = logging.getLogger(__name__)
 
 
+def _digest_focus_text(user_id: int, lang: str) -> str:
+    rows = storage.list_player_foci(user_id)
+    if not rows:
+        return "—"
+    parts = []
+    for row in rows:
+        label = intake_value_label(lang, "stroke", row.get("stroke"))
+        text = (row.get("focus") or "").strip() or "—"
+        parts.append(f"{label} — {text}")
+    return "\n".join(parts)
+
+
 def _ui_lang(language_code: str) -> str:
     return "ru" if normalize_language_code(language_code or "") == "ru" else "en"
+
+
+def _telegram_chat(player_id: int):
+    return identity.telegram_id_for(int(player_id))
+
+
+def _practice_destination(player_id: int, row_lang: str):
+    """Чат доставки, подпись карточки и язык. None, если писать некому."""
+    chat_id = identity.telegram_id_for(int(player_id))
+    label = None
+    lang = _ui_lang(row_lang or "")
+    if chat_id is None:
+        card = storage.get_trainer_card_by_player(int(player_id))
+        if not card:
+            return None
+        chat_id = int(card["trainer_telegram_id"])
+        label = card["name"]
+        lang = _ui_lang(storage.get_user_language_code(chat_id) or row_lang or "")
+    return chat_id, label, lang
+
+
+def _with_card_label(label, text: str) -> str:
+    if not label:
+        return text
+    return f"{label}\n\n{text}"
 
 
 def _focus_drill(row: dict) -> tuple[str, str]:
@@ -38,6 +79,10 @@ async def run_reminders(days: int = 7) -> int:
     sent = 0
     for row in users:
         user_id = row["user_id"]
+        chat_id = identity.telegram_id_for(int(user_id))
+        if chat_id is None:
+            logger.warning("reminder: нет telegram identity player_id=%s", user_id)
+            continue
         lang = _ui_lang(row.get("language_code") or "")
         task = (row.get("next_video") or "").strip()
         if task:
@@ -45,9 +90,19 @@ async def run_reminders(days: int = 7) -> int:
         else:
             text = t(lang, "reminder_generic")
         try:
-            await bot.send_message(chat_id=user_id, text=text)
+            await bot.send_message(chat_id=chat_id, text=text)
             storage.mark_reminder_sent(user_id)
             storage.log_event(user_id, EVENT_REMINDER_SENT)
+            await cabinet.notify(
+                bot,
+                settings.coach_forum_chat_id,
+                int(user_id),
+                cabinet.format_reminder(
+                    int(user_id),
+                    kind="inactive",
+                    detail=f"задача: {task}" if task else "",
+                ),
+            )
             sent += 1
             logger.info("Напоминание отправлено user_id=%s", user_id)
         except Exception:
@@ -62,9 +117,12 @@ async def run_digests() -> int:
     sent = 0
     for row in users:
         user_id = int(row["user_id"])
+        chat_id = _telegram_chat(user_id)
+        if chat_id is None:
+            logger.warning("digest: нет telegram identity player_id=%s", user_id)
+            continue
         lang = _ui_lang(row.get("language_code") or "")
-        focus_row = storage.get_player_focus(user_id)
-        focus = (focus_row or {}).get("focus") or "—"
+        focus = _digest_focus_text(user_id, lang)
         analyses = int(row.get("analyses_week") or 0)
         streak = int(row.get("streak_weeks") or 0)
         text = t(
@@ -75,7 +133,7 @@ async def run_digests() -> int:
             analyses=analyses,
         )
         try:
-            await bot.send_message(chat_id=user_id, text=text, parse_mode="Markdown")
+            await bot.send_message(chat_id=chat_id, text=text, parse_mode="Markdown")
             storage.mark_digest_sent(user_id, had_analysis=analyses > 0)
             sent += 1
             logger.info("Дайджест отправлен user_id=%s", user_id)
@@ -96,17 +154,39 @@ async def run_practice_nudges() -> tuple[int, int]:
     if practice.should_send_pre_now():
         for row in storage.list_due_practice_pre(today):
             user_id = int(row["user_id"])
-            lang = _ui_lang(row.get("language_code") or "")
+            dest = _practice_destination(user_id, row.get("language_code") or "")
+            if dest is None:
+                logger.warning(
+                    "practice pre: нет telegram identity player_id=%s", user_id
+                )
+                continue
+            chat_id, label, lang = dest
             focus, drill = _focus_drill(row)
             try:
                 await bot.send_message(
-                    chat_id=user_id,
-                    text=t(lang, "practice_pre", focus=focus, drill=drill),
+                    chat_id=chat_id,
+                    text=_with_card_label(
+                        label, t(lang, "practice_pre", focus=focus, drill=drill)
+                    ),
                     parse_mode="Markdown",
-                    reply_markup=keyboard_pre_nudge(lang),
+                    reply_markup=(
+                        practice.markup_for_player(keyboard_pre_nudge(lang), user_id)
+                        if label
+                        else keyboard_pre_nudge(lang)
+                    ),
                 )
                 storage.mark_practice_pre_sent(int(row["id"]))
                 storage.log_event(user_id, EVENT_PRACTICE_PRE_SENT)
+                await cabinet.notify(
+                    bot,
+                    settings.coach_forum_chat_id,
+                    user_id,
+                    cabinet.format_reminder(
+                        user_id,
+                        kind="practice_pre",
+                        detail=f"фокус: {focus}\nупражнение: {drill}",
+                    ),
+                )
                 pre_sent += 1
                 logger.info("Practice pre отправлен user_id=%s", user_id)
             except Exception:
@@ -117,16 +197,36 @@ async def run_practice_nudges() -> tuple[int, int]:
     if practice.should_send_post_now():
         for row in storage.list_due_practice_post(today):
             user_id = int(row["user_id"])
-            lang = _ui_lang(row.get("language_code") or "")
-            _, drill = _focus_drill(row)
+            dest = _practice_destination(user_id, row.get("language_code") or "")
+            if dest is None:
+                logger.warning(
+                    "practice post: нет telegram identity player_id=%s", user_id
+                )
+                continue
+            chat_id, label, lang = dest
+            focus, drill = _focus_drill(row)
             try:
                 await bot.send_message(
-                    chat_id=user_id,
-                    text=t(lang, "practice_post", drill=drill),
-                    reply_markup=keyboard_post_checkin(lang),
+                    chat_id=chat_id,
+                    text=_with_card_label(label, t(lang, "practice_post", drill=drill)),
+                    reply_markup=(
+                        practice.markup_for_player(keyboard_post_checkin(lang), user_id)
+                        if label
+                        else keyboard_post_checkin(lang)
+                    ),
                 )
                 storage.mark_practice_post_sent(int(row["id"]))
                 storage.log_event(user_id, EVENT_PRACTICE_POST_SENT)
+                await cabinet.notify(
+                    bot,
+                    settings.coach_forum_chat_id,
+                    user_id,
+                    cabinet.format_reminder(
+                        user_id,
+                        kind="practice_post",
+                        detail=f"фокус: {focus}\nупражнение: {drill}",
+                    ),
+                )
                 post_sent += 1
                 logger.info("Practice post отправлен user_id=%s", user_id)
             except Exception:
@@ -135,6 +235,115 @@ async def run_practice_nudges() -> tuple[int, int]:
                 )
 
     return pre_sent, post_sent
+
+
+async def run_review_fallbacks(hours: int = 24) -> int:
+    """Через N часов без ревью тренера — отправить AI с пометкой."""
+    from bot import _deliver_review_to_player
+
+    settings = load_settings()
+    bot = Bot(settings.telegram_token)
+
+    class _Ctx:
+        def __init__(self):
+            self.bot = bot
+            self.user_data = {}
+            self.application = type("App", (), {"bot_data": {"settings": settings}})()
+
+    ctx = _Ctx()
+    sent = 0
+    for job in storage.list_review_jobs_for_fallback(hours=hours):
+        lang = _ui_lang(job.get("language_code") or "")
+        final_text = review.compose_final_report(
+            job.get("draft_text") or "",
+            fallback=True,
+            lang=lang,
+        )
+        try:
+            await _deliver_review_to_player(
+                ctx,
+                job,
+                final_text=final_text,
+                status=review.STATUS_SENT_FALLBACK,
+            )
+            sent += 1
+            logger.info("Review fallback отправлен job_id=%s", job["id"])
+            if job.get("forum_chat_id") and job.get("message_thread_id"):
+                try:
+                    await bot.send_message(
+                        chat_id=int(job["forum_chat_id"]),
+                        message_thread_id=int(job["message_thread_id"]),
+                        text=(
+                            f"⏰ Fallback: AI-отчёт ушёл игроку без ревью "
+                            f"(job #{job['id']})."
+                        ),
+                    )
+                except Exception:
+                    logger.exception("Не удалось написать в тему о fallback")
+        except Exception:
+            logger.exception("Review fallback failed job_id=%s", job.get("id"))
+    return sent
+
+
+async def run_no_video_surveys(hours: int = 24) -> int:
+    from bot import _send_no_video_survey
+
+    settings = load_settings()
+    bot = Bot(settings.telegram_token)
+    users = storage.get_users_for_no_video_survey(hours=hours)
+    sent = 0
+    for row in users:
+        user_id = int(row["user_id"])
+        lang = _ui_lang(row.get("language_code") or "")
+        try:
+            ok = await _send_no_video_survey(
+                bot,
+                user_id,
+                lang,
+                source="auto",
+                settings=settings,
+            )
+            if ok:
+                sent += 1
+                logger.info("No-video survey sent user_id=%s", user_id)
+        except Exception:
+            logger.exception("Не удалось отправить опрос user_id=%s", user_id)
+    return sent
+
+
+async def run_no_onboarding_surveys(hours: int = 24) -> int:
+    from bot import _send_survey
+
+    settings = load_settings()
+    bot = Bot(settings.telegram_token)
+    users = storage.get_users_for_no_onboarding_survey(hours=hours)
+    sent = 0
+    for row in users:
+        user_id = int(row["user_id"])
+        lang = _ui_lang(row.get("language_code") or "")
+        try:
+            ok = await _send_survey(
+                bot,
+                user_id,
+                lang,
+                "no_onboarding",
+                source="auto",
+                settings=settings,
+            )
+            if ok:
+                sent += 1
+                logger.info("No-onboarding survey sent user_id=%s", user_id)
+        except Exception:
+            logger.exception(
+                "Не удалось отправить опрос онбординга user_id=%s", user_id
+            )
+    return sent
+
+
+async def run_all_surveys(hours: int = 24) -> tuple[int, int]:
+    no_video = await run_no_video_surveys(hours=hours)
+    no_onboarding = await run_no_onboarding_surveys(hours=hours)
+    return no_video, no_onboarding
 
 
 def main() -> None:
@@ -150,6 +359,10 @@ def main() -> None:
             mode = "digest"
         elif arg == "practice":
             mode = "practice"
+        elif arg == "review":
+            mode = "review"
+        elif arg == "survey":
+            mode = "survey"
         else:
             days = int(arg)
     if mode == "digest":
@@ -158,6 +371,13 @@ def main() -> None:
     elif mode == "practice":
         pre, post = asyncio.run(run_practice_nudges())
         print(f"Practice nudges: pre={pre}, post={post}")
+    elif mode == "review":
+        count = asyncio.run(run_review_fallbacks(24))
+        print(f"Review fallbacks: {count}")
+    elif mode == "survey":
+        no_video, no_onboarding = asyncio.run(run_all_surveys(24))
+        print(f"No-video surveys: {no_video}")
+        print(f"No-onboarding surveys: {no_onboarding}")
     else:
         count = asyncio.run(run_reminders(days))
         print(f"Отправлено напоминаний: {count}")

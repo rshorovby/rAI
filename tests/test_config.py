@@ -9,6 +9,8 @@ ENV_VARS = (
     "GEMINI_MODEL_PRO",
     "GEMINI_MODEL_FREE",
     "ADMIN_USER_IDS",
+    "COACH_USER_IDS",
+    "COACH_FORUM_CHAT_ID",
 )
 
 
@@ -66,8 +68,32 @@ def test_admin_ids_parsed(env):
     assert load_settings().admin_user_ids == (1, 2, 3)
 
 
+def test_coach_forum_settings(env):
+    env.setenv("COACH_USER_IDS", "10,20")
+    env.setenv("COACH_FORUM_CHAT_ID", "-100123")
+
+    settings = load_settings()
+    assert settings.coach_user_ids == (10, 20)
+    assert settings.coach_forum_chat_id == -100123
+    assert settings.is_coach(10)
+    assert not settings.is_coach(99)
+
+
 def test_missing_required_vars_raise(env):
     env.delenv("GEMINI_API_KEY")
 
     with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
         load_settings()
+
+
+def test_pose_prepass_disabled_by_default(monkeypatch):
+    from config import pose_prepass_enabled
+
+    monkeypatch.delenv("POSE_PREPASS", raising=False)
+    assert not pose_prepass_enabled()
+
+    monkeypatch.setenv("POSE_PREPASS", "1")
+    assert pose_prepass_enabled()
+
+    monkeypatch.setenv("POSE_PREPASS", "0")
+    assert not pose_prepass_enabled()

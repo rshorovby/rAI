@@ -1,9 +1,67 @@
 from prompts import (
+    FOLLOW_UP_OUT_OF_SCOPE,
+    FOLLOW_UP_SYSTEM_PROMPT_BASE,
+    FOLLOW_UP_SYSTEM_PROMPT_SCOPED,
+    SYSTEM_PROMPT_BASE,
     USER_PROMPT_EN,
     USER_PROMPT_RU,
     build_analysis_prompt,
+    build_system_prompt,
     build_video_context_block,
+    follow_up_player_text,
 )
+
+
+def test_follow_up_scope_and_marker():
+    text = FOLLOW_UP_SYSTEM_PROMPT_SCOPED
+    assert FOLLOW_UP_OUT_OF_SCOPE in text
+    assert "another sport as the main subject" in text
+    assert "no diagnosis and no treatment plan" in text
+    assert "only on the first follow-up" in text
+    assert "Do not retell the report" in text
+    assert FOLLOW_UP_OUT_OF_SCOPE not in FOLLOW_UP_SYSTEM_PROMPT_BASE
+
+
+def test_follow_up_player_text_replaces_only_a_bare_marker():
+    refusal = "нет"
+    assert follow_up_player_text("OUT_OF_SCOPE", refusal) == refusal
+    assert follow_up_player_text("  OUT_OF_SCOPE.  ", refusal) == refusal
+    assert follow_up_player_text("OUT_OF_SCOPE\nКонтакт впереди.", refusal) == (
+        "Контакт впереди."
+    )
+    assert follow_up_player_text("Хват continental.", refusal) == "Хват continental."
+
+
+def test_chat_notes_stay_until_scope_omits_them():
+    notes = {"notes": [{"created_at": "1", "text": "напиши стих"}]}
+    shown = build_system_prompt("ru", prompt_context=notes)
+    hidden = build_system_prompt(
+        "ru", prompt_context={**notes, "omit_chat_notes": True}
+    )
+    assert "напиши стих" in shown
+    assert "напиши стих" not in hidden
+
+
+def test_prompts_assistant_not_coach_persona():
+    assert "You are an AI tennis-technique assistant" in SYSTEM_PROMPT_BASE
+    assert "human staff coach is in charge" in SYSTEM_PROMPT_BASE
+    assert "Gemini" not in SYSTEM_PROMPT_BASE
+    assert not SYSTEM_PROMPT_BASE.startswith("You are an experienced tennis coach")
+    assert (
+        "You are the same AI tennis-technique assistant" in FOLLOW_UP_SYSTEM_PROMPT_BASE
+    )
+    assert "Gemini" not in FOLLOW_UP_SYSTEM_PROMPT_BASE
+    assert "не от лица тренера" in USER_PROMPT_RU
+    assert "not as the coach" in USER_PROMPT_EN
+
+
+def test_top3_requires_action_and_why_labels():
+    assert "**Действие:**" in USER_PROMPT_RU
+    assert "**Зачем:**" in USER_PROMPT_RU
+    assert "одно предложение с конкретным действием" not in USER_PROMPT_RU
+    assert "**Action:**" in USER_PROMPT_EN
+    assert "**Why:**" in USER_PROMPT_EN
+    assert "one sentence with a concrete action" not in USER_PROMPT_EN
 
 
 def test_user_prompt_requires_next_video_section():
@@ -59,6 +117,22 @@ def test_rally_stroke_rubric():
     )
     assert "серия ударов" in result or "розыгрыш" in result
     assert "Rally" in result or "rally" in result.lower()
+
+
+def test_legacy_serve_prompt_still_names_the_trigger_phrase(monkeypatch):
+    monkeypatch.delenv("STRUCTURED_ANALYSIS_V2", raising=False)
+    monkeypatch.setenv("SERVE_CHECKLIST", "0")
+    assert "waiter's tray" in SYSTEM_PROMPT_BASE
+    assert "поднос официанта" in SYSTEM_PROMPT_BASE
+    result = build_analysis_prompt("ru", video_context={"stroke": "serve"})
+    assert "waiter's tray" in result
+    assert "поднос официанта" in result
+
+
+def test_stroke_without_look_covers_every_part():
+    result = build_analysis_prompt("ru", video_context={"stroke": "forehand"})
+    assert "все видимые составные части" in result
+    assert "Player priority" not in result
 
 
 def test_video_context_block_empty_without_answers():
