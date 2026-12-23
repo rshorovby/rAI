@@ -99,7 +99,7 @@ Write all text fields in the player's language. On a serve do not mention grip o
 - `overall_score`: overall stroke score from 0.0 to 10.0 (one decimal place, aligned with `scores`).
 - `level_label`: 2–4 word level tag (e.g. "Уверенный любитель" / "Strong club player").
 - `fix_first`: the single highest-priority technical cue in 3–6 words.
-- `phases`: exactly 6 items in the order for that stroke, each with `score` (0.0–10.0, one decimal), `verdict` (1–2 words, e.g. "Отлично" / "Good"), and `cue` (one overlay cue under 80 characters):
+- `phases`: exactly 6 items in the order for that stroke, each with `score` (0.0–10.0, one decimal), `verdict`, and `cue` (one sentence under 80 characters). The score picks the tone. At 6.5 or above, `verdict` is "Хорошо" in Russian and "Good" in English, and `cue` names the one thing to keep. Below 6.5, `verdict` is "Доработать" in Russian and "Work on this" in English, and `cue` names the one change.
   - `forehand` and `backhand`: `ready`, `unit_turn`, `backswing`, `forward_swing`, `contact`, `follow_through`
   - `serve`: `ready`, `toss`, `trophy`, `racket_drop`, `contact`, `follow_through`
 """

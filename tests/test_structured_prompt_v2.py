@@ -61,6 +61,9 @@ def test_english_uses_structured_v2():
     assert "Write your entire response in English" in system
     assert "Write tennis terms in English" in system
     assert "phase_breakdown" in system
+    assert "6.5" in system
+    assert "Доработать" in system
+    assert "Work on this" in system
     assert "racket_drop" in system
     assert "unit_turn" in system
     assert "Формат ответа" not in user

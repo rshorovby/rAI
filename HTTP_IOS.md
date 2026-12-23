@@ -43,3 +43,15 @@
 - `sent_coach` — тренер нажал «✅ ОК» в Forum. Игроку повторно не шлём. На клиенте «Согласован». История да, `?open=1` — нет.
 - Заявка содержит `coverage.contributions` (слоты этого job), `accent_mismatch`, `detected_segments`. Покрытие пишется в `enqueue_review`. iOS: 0 выбранных → полный write в `primary_segment`, остальные detected ≤1 слота; 1 выбранный → как акцент, при расхождении с ИИ писать в primary (#51); 2+ → полный write в первый выбранный, если primary в выборе, иначе в ИИ. Telegram intake без `strokes` — по-прежнему только акцент.
 - iOS-заявка после анализа постится в Forum тем же `_post_review_job_to_forum`, что Telegram. В шапке «Канал: iOS». Temp-файл удаляется после отправки. Сбой Forum не откатывает `ai_sent` игроку. Сообщения тренера в теме Forum (текст и голосовые/аудио) сохраняются в ленту разбора и доступны в iOS-чате даже без Telegram у игрока.
+
+## Экспериментальный контур ServeLab Auto (Debug-only, lock #232)
+
+Изолированные эндпоинты в `servelab_api.py` + `data/servelab.db`. Не монтируются без `SERVELAB_ENABLED=1`. Не затрагивают `review_jobs`, `billing.py`, квоты, Forum и `/v1/*`.
+Авторизация: если в `.env` задан `SERVELAB_TOKEN`, требуется заголовок `X-ServeLab-Token`; иначе принимается обычный `Authorization: Bearer <token>` (ошибка 401 в Lab не должна разлогинивать боевой аккаунт).
+
+| Метод | Путь | Назначение |
+|-------|------|------------|
+| GET | `/lab/v1/config` | Конфиг, модель, `maxFrames`, лимиты `$0.50/run`, `$3.00/day`, остаток бюджета, `tariffDate`, `authMode`. |
+| POST | `/lab/v1/runs` | multipart `manifest` + `frame_<id>` JPEG, обязательный `Idempotency-Key`. Возвращает `202` (`200` при повторе ключа, `409` при конфликте тела, `402` при превышении бюджета, `413` >20 МБ). |
+| GET | `/lab/v1/runs/{run_id}` | Статус, прогресс, `usage`, `costUSD`, `priceStatus`, `result`, `warnings`, `billingMayStillApply`. |
+| POST | `/lab/v1/runs/{run_id}/cancel` | Отмена задачи (честно выставляет `billingMayStillApply=true`, если запрос к провайдеру уже стартовал). |

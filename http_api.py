@@ -272,6 +272,7 @@ def create_app(
     chat: Optional[Callable] = None,
     chat_gate: Optional[JobChatGate] = None,
     forward_to_coach: Optional[Callable] = None,
+    servelab_routes: Optional[list] = None,
 ) -> Starlette:
     if verify_apple is None:
         from apple_auth import verify_apple_identity_token
@@ -738,4 +739,11 @@ def create_app(
         Route("/v1/progress", progress, methods=["GET"]),
         Route("/v1/device-tokens", device_tokens, methods=["POST"]),
     ]
+    if servelab_routes is not None:
+        routes.extend(servelab_routes)
+    else:
+        import servelab_api
+
+        if servelab_api.is_enabled():
+            routes.extend(servelab_api.build_routes(bearer_player=_bearer_player))
     return Starlette(routes=routes)
