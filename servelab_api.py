@@ -52,6 +52,9 @@ class ServeLabConfig:
     max_output_tokens: int
     retention_hours: int
     db_path: Path
+    review_max_frames: int = 12
+    review_max_run_usd: Decimal = Decimal("0.30")
+    review_max_output_tokens: int = 4500
 
 
 def _parse_decimal(raw: str, default: Decimal) -> Decimal:
@@ -97,6 +100,9 @@ def load_config(db_path_override: Optional[Path] = None) -> ServeLabConfig:
         max_output_tokens=_parse_int(os.getenv("SERVELAB_MAX_OUTPUT_TOKENS", ""), 9000, minimum=1000, maximum=18000),
         retention_hours=_parse_int(os.getenv("SERVELAB_RETENTION_HOURS", ""), 168, minimum=1, maximum=24 * 90),
         db_path=db_path,
+        review_max_frames=_parse_int(os.getenv("SERVELAB_REVIEW_MAX_FRAMES", ""), 12, minimum=1, maximum=24),
+        review_max_run_usd=_parse_decimal(os.getenv("SERVELAB_REVIEW_MAX_RUN_USD", ""), Decimal("0.30")),
+        review_max_output_tokens=_parse_int(os.getenv("SERVELAB_REVIEW_MAX_OUTPUT_TOKENS", ""), 4500, minimum=500, maximum=12000),
     )
 
 
@@ -150,10 +156,17 @@ class ServeLabStore:
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     expires_at REAL NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'auto',
+                    parent_run_id TEXT,
                     UNIQUE(owner_scope, idempotency_key)
                 )
                 """
             )
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(servelab_runs)").fetchall()}
+            if "mode" not in cols:
+                conn.execute("ALTER TABLE servelab_runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'auto'")
+            if "parent_run_id" not in cols:
+                conn.execute("ALTER TABLE servelab_runs ADD COLUMN parent_run_id TEXT")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS servelab_spend_ledger (
@@ -208,6 +221,8 @@ class ServeLabStore:
         reserved_usd: Decimal,
         daily_budget_usd: Decimal,
         retention_hours: int,
+        mode: str = "auto",
+        parent_run_id: Optional[str] = None,
     ) -> tuple[str, dict[str, Any]]:
         """Atomically check idempotency and reserve budget.
 
@@ -248,17 +263,17 @@ class ServeLabStore:
                     "estimatedUSD": format(reserved_usd.quantize(Decimal("0.000001")), "f"),
                 }
 
-            run_id = f"lab-{uuid.uuid4().hex[:12]}"
+            run_id = f"{'rev' if mode == 'auto_review' else 'lab'}-{uuid.uuid4().hex[:12]}"
             res_str = format(reserved_usd.quantize(Decimal("0.000001")), "f")
             conn.execute(
                 """
                 INSERT INTO servelab_runs (
                     run_id, owner_scope, idempotency_key, request_hash,
                     status, stage, model, tariff_date, reserved_usd,
-                    created_at, updated_at, expires_at
-                ) VALUES (?, ?, ?, ?, 'processing', 'queued', ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, expires_at, mode, parent_run_id
+                ) VALUES (?, ?, ?, ?, 'processing', 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (run_id, owner_scope, idempotency_key, request_hash, model, servelab_schema.TARIFF_DATE, res_str, now, now, expires),
+                (run_id, owner_scope, idempotency_key, request_hash, model, servelab_schema.TARIFF_DATE, res_str, now, now, expires, mode, parent_run_id),
             )
             conn.execute(
                 """
@@ -409,6 +424,8 @@ class ServeLabStore:
     def _row_to_snapshot(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "runID": row["run_id"],
+            "mode": row["mode"] if "mode" in row.keys() else "auto",
+            "parentRunID": row["parent_run_id"] if "parent_run_id" in row.keys() else None,
             "status": row["status"],
             "stage": row["stage"],
             "model": row["model"],
@@ -483,6 +500,61 @@ def _build_openai_payload(
         "store": False,
         "reasoning": {"effort": "medium"},
         "max_output_tokens": config.max_output_tokens,
+        "text": {"format": text_fmt},
+        "input": [{"role": "user", "content": content}],
+    }
+
+
+def _build_openai_review_payload(
+    *,
+    config: ServeLabConfig,
+    manifest: dict[str, Any],
+    raw_bytes_by_id: dict[int, bytes],
+    overlay_bytes_by_id: dict[int, bytes],
+    locale: str,
+    use_json_schema: bool,
+) -> dict[str, Any]:
+    prompt = servelab_schema.build_servelab_review_prompt(manifest, locale=locale)
+    content: list[dict[str, Any]] = [{"type": "input_text", "text": prompt}]
+    for frame in manifest["frames"]:
+        fid = int(frame["frameID"])
+        t = float(frame["timeSeconds"])
+        current = frame.get("current") or {}
+        reasons = frame.get("reasons") or []
+        label = (
+            f"frame {fid} t={t:.3f}s reasons={','.join(str(r) for r in reasons[:6])} "
+            f"current={json.dumps(current, separators=(',', ':'))}"
+        )
+        raw_b64 = base64.b64encode(raw_bytes_by_id[fid]).decode("ascii")
+        ov_b64 = base64.b64encode(overlay_bytes_by_id[fid]).decode("ascii")
+        content.append({"type": "input_text", "text": label + " [1/2 RAW]"})
+        content.append({
+            "type": "input_image",
+            "detail": "high",
+            "image_url": f"data:image/jpeg;base64,{raw_b64}",
+        })
+        content.append({"type": "input_text", "text": f"frame {fid} [2/2 OVERLAY of current Auto]"})
+        content.append({
+            "type": "input_image",
+            "detail": "high",
+            "image_url": f"data:image/jpeg;base64,{ov_b64}",
+        })
+
+    if use_json_schema:
+        text_fmt: dict[str, Any] = {
+            "type": "json_schema",
+            "name": "servelab_review",
+            "strict": True,
+            "schema": servelab_schema.SERVELAB_REVIEW_RESPONSE_JSON_SCHEMA,
+        }
+    else:
+        text_fmt = {"type": "json_object"}
+
+    return {
+        "model": config.model,
+        "store": False,
+        "reasoning": {"effort": "medium"},
+        "max_output_tokens": config.review_max_output_tokens,
         "text": {"format": text_fmt},
         "input": [{"role": "user", "content": content}],
     }
@@ -584,6 +656,50 @@ def _validate_manifest(manifest: Any, config: ServeLabConfig) -> tuple[dict[str,
     return manifest, ids
 
 
+def _validate_review_manifest(
+    manifest: Any,
+    config: ServeLabConfig,
+    expected_parent_run_id: str,
+) -> tuple[dict[str, Any], list[int]]:
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest must be a JSON object")
+    if manifest.get("schemaVersion") != servelab_schema.SERVELAB_SCHEMA_VERSION:
+        raise ValueError("unsupported schemaVersion")
+    parent_id = str(manifest.get("parentRunID") or "").strip()
+    if not parent_id or parent_id != expected_parent_run_id:
+        raise ValueError("parentRunID mismatch")
+    motion_sha = str(manifest.get("parentMotionSHA256") or "").strip()
+    if not motion_sha:
+        raise ValueError("missing parentMotionSHA256")
+    side = manifest.get("side")
+    if side not in ("right", "left"):
+        raise ValueError("invalid side")
+    coords = manifest.get("coordinates")
+    if not isinstance(coords, dict):
+        raise ValueError("missing coordinates")
+    width = float(coords.get("width", 0))
+    height = float(coords.get("height", 0))
+    if not (50 <= width <= 4096 and 50 <= height <= 4096):
+        raise ValueError("invalid coordinate bounds")
+    frames = manifest.get("frames")
+    if not isinstance(frames, list) or not frames:
+        raise ValueError("frames must be non-empty")
+    if len(frames) > config.review_max_frames:
+        raise ValueError(f"too many review frames (max {config.review_max_frames})")
+
+    ids: list[int] = []
+    seen: set[int] = set()
+    for f in frames:
+        if not isinstance(f, dict):
+            raise ValueError("invalid frame entry")
+        fid = f.get("frameID")
+        if not isinstance(fid, int) or isinstance(fid, bool) or fid < 0 or fid in seen:
+            raise ValueError("invalid or duplicate frameID")
+        seen.add(fid)
+        ids.append(fid)
+    return manifest, ids
+
+
 def _request_hash(manifest_bytes: bytes, frame_bytes_by_id: dict[int, bytes]) -> str:
     h = hashlib.sha256()
     h.update(manifest_bytes)
@@ -630,6 +746,8 @@ def build_routes(
             "schemaVersion": servelab_schema.SERVELAB_SCHEMA_VERSION,
             "promptVersion": servelab_schema.SERVELAB_PROMPT_VERSION,
             "authMode": "lab_token" if cfg.token else "session_bearer",
+            "reviewMaxFrames": cfg.review_max_frames,
+            "reviewMaxRunUSD": format(cfg.review_max_run_usd.quantize(Decimal("0.000001")), "f"),
         })
 
     async def create_run(request: Request) -> Response:
@@ -887,9 +1005,251 @@ def build_routes(
             task.cancel()
         return JSONResponse(snap)
 
+    async def create_review(request: Request) -> Response:
+        cfg = cfg_factory()
+        try:
+            owner_scope, _ = _authorize(request, cfg, bearer_player)
+        except ServeLabAuthError:
+            return JSONResponse({"error": "unauthorized", "errorCode": "unauthorized"}, status_code=401)
+
+        if cfg.model not in servelab_schema.ALLOWED_MODELS:
+            return JSONResponse({"error": "model unavailable", "errorCode": "model_unavailable"}, status_code=400)
+        if not cfg.openai_api_key and provider_call is None:
+            return JSONResponse({"error": "provider key missing", "errorCode": "server_misconfigured"}, status_code=503)
+
+        parent_run_id = request.path_params["parent_run_id"]
+        parent_snap = store.get_run(parent_run_id, owner_scope)
+        if parent_snap is not None and parent_snap.get("mode") == "auto_review":
+            return JSONResponse(
+                {"error": "cannot run review on a review run", "errorCode": "review_loop_forbidden"},
+                status_code=400,
+            )
+
+        idem_key = (request.headers.get("idempotency-key") or "").strip()
+        if not idem_key or len(idem_key) > 128:
+            return JSONResponse({"error": "missing idempotency key", "errorCode": "missing_idempotency_key"}, status_code=400)
+
+        store.prune_expired()
+        try:
+            form = await request.form()
+        except Exception:
+            return JSONResponse({"error": "invalid multipart form", "errorCode": "invalid_request"}, status_code=400)
+        manifest_field = form.get("manifest")
+        if manifest_field is None:
+            return JSONResponse({"error": "missing manifest", "errorCode": "invalid_request"}, status_code=400)
+        manifest_raw = manifest_field if isinstance(manifest_field, str) else (await manifest_field.read()).decode("utf-8", errors="replace")
+        try:
+            manifest_obj = json.loads(manifest_raw)
+            manifest, frame_ids = _validate_review_manifest(manifest_obj, cfg, parent_run_id)
+        except (json.JSONDecodeError, ValueError) as exc:
+            return JSONResponse({"error": str(exc), "errorCode": "invalid_manifest"}, status_code=400)
+
+        raw_bytes: dict[int, bytes] = {}
+        overlay_bytes: dict[int, bytes] = {}
+        total_bytes = len(manifest_raw.encode("utf-8"))
+        for fid in frame_ids:
+            for prefix, target in (("raw", raw_bytes), ("overlay", overlay_bytes)):
+                upload = form.get(f"{prefix}_{fid}")
+                if upload is None or isinstance(upload, str):
+                    return JSONResponse({"error": f"missing {prefix}_{fid}", "errorCode": "missing_frame"}, status_code=400)
+                data = await upload.read()
+                total_bytes += len(data)
+                if total_bytes > _MAX_TOTAL_UPLOAD_BYTES:
+                    return JSONResponse({"error": "payload too large", "errorCode": "payload_too_large"}, status_code=413)
+                if not data.startswith(_JPEG_MAGIC):
+                    return JSONResponse({"error": f"{prefix}_{fid} is not JPEG", "errorCode": "invalid_frame_type"}, status_code=400)
+                target[fid] = data
+
+        est_usd = servelab_schema.estimate_max_review_usd(len(frame_ids), cfg.review_max_output_tokens, cfg.model)
+        if est_usd is None:
+            return JSONResponse({"error": "model tariff unknown", "errorCode": "model_unavailable"}, status_code=400)
+        if est_usd > cfg.review_max_run_usd:
+            return JSONResponse(
+                {
+                    "error": "review budget exceeded",
+                    "errorCode": "budget_exceeded",
+                    "estimatedUSD": format(est_usd, "f"),
+                    "maxRunUSD": format(cfg.review_max_run_usd, "f"),
+                },
+                status_code=402,
+            )
+
+        combined_hash_input: dict[int, bytes] = {}
+        for fid in frame_ids:
+            combined_hash_input[fid * 2] = raw_bytes[fid]
+            combined_hash_input[fid * 2 + 1] = overlay_bytes[fid]
+        req_hash = _request_hash(manifest_raw.encode("utf-8"), combined_hash_input)
+        outcome, payload_or_snap = store.create_or_get_run(
+            owner_scope=owner_scope,
+            idempotency_key=idem_key,
+            request_hash=req_hash,
+            model=cfg.model,
+            reserved_usd=est_usd,
+            daily_budget_usd=cfg.daily_budget_usd,
+            retention_hours=cfg.retention_hours,
+            mode="auto_review",
+            parent_run_id=parent_run_id,
+        )
+        if outcome == "conflict":
+            return JSONResponse(
+                {"error": "idempotency key reused with different payload", "errorCode": "idempotency_conflict"},
+                status_code=409,
+            )
+        if outcome == "budget_exceeded":
+            return JSONResponse(
+                {"error": "daily budget exceeded", "errorCode": "budget_exceeded", **payload_or_snap},
+                status_code=402,
+            )
+        if outcome == "replay":
+            return JSONResponse(payload_or_snap, status_code=200)
+
+        run_id = payload_or_snap["runID"]
+        locale = str(manifest.get("locale") or "ru")
+        width = float(manifest["coordinates"]["width"])
+        height = float(manifest["coordinates"]["height"])
+
+        async def _execute_review() -> None:
+            started = time.monotonic()
+            try:
+                api_payload = _build_openai_review_payload(
+                    config=cfg,
+                    manifest=manifest,
+                    raw_bytes_by_id=raw_bytes,
+                    overlay_bytes_by_id=overlay_bytes,
+                    locale=locale,
+                    use_json_schema=True,
+                )
+                raw_bytes.clear()
+                overlay_bytes.clear()
+                store.mark_provider_started(run_id)
+                resp = await call_provider(cfg.openai_api_key, api_payload)
+                duration_ms = round((time.monotonic() - started) * 1000.0, 1)
+                usage_calc = servelab_schema.calculate_usage_cost(
+                    str(resp.get("model") or cfg.model),
+                    resp.get("usage"),
+                    tier=str(resp.get("service_tier") or "standard"),
+                    cache_ttl="30m",
+                )
+                resp_status = str(resp.get("status") or "completed")
+                if resp_status != "completed":
+                    store.finalize_run(
+                        run_id,
+                        status="failed",
+                        stage="incomplete",
+                        usage=usage_calc,
+                        actual_usd=usage_calc["usd"],
+                        price_status=usage_calc["priceStatus"],
+                        error_code="incomplete_response",
+                        error_message="Review response did not complete.",
+                        billing_may_still_apply=True,
+                        ledger_status="completed" if usage_calc["usd"] is not None else "unknown",
+                    )
+                    return
+                text = _extract_output_text(resp)
+                if not text:
+                    store.finalize_run(
+                        run_id,
+                        status="failed",
+                        stage="invalid_output",
+                        usage=usage_calc,
+                        actual_usd=usage_calc["usd"],
+                        price_status=usage_calc["priceStatus"],
+                        error_code="invalid_output",
+                        error_message="Empty review output.",
+                        billing_may_still_apply=True,
+                        ledger_status="completed" if usage_calc["usd"] is not None else "unknown",
+                    )
+                    return
+                try:
+                    raw_obj = json.loads(text)
+                except json.JSONDecodeError:
+                    store.finalize_run(
+                        run_id,
+                        status="failed",
+                        stage="invalid_json",
+                        usage=usage_calc,
+                        actual_usd=usage_calc["usd"],
+                        price_status=usage_calc["priceStatus"],
+                        error_code="invalid_json",
+                        error_message="Review returned malformed JSON.",
+                        billing_may_still_apply=True,
+                        ledger_status="completed" if usage_calc["usd"] is not None else "unknown",
+                    )
+                    return
+
+                normalized, status, warnings = servelab_schema.validate_review_result(
+                    raw_obj,
+                    expected_frame_ids=frame_ids,
+                    width=width,
+                    height=height,
+                    parent_run_id=parent_run_id,
+                )
+                store.finalize_run(
+                    run_id,
+                    status=status,
+                    stage="done",
+                    usage=usage_calc,
+                    actual_usd=usage_calc["usd"],
+                    price_status=usage_calc["priceStatus"],
+                    result=normalized,
+                    warnings=warnings,
+                    billing_may_still_apply=False,
+                    ledger_status="completed" if usage_calc["usd"] is not None else "unknown",
+                )
+                logger.info(
+                    "servelab review=%s parent=%s status=%s pairs=%d patches=%d duration_ms=%s usd=%s",
+                    run_id, parent_run_id, status, len(frame_ids), len(normalized["patches"]), duration_ms, usage_calc["usd"],
+                )
+            except asyncio.CancelledError:
+                store.mark_cancelled(run_id, owner_scope)
+                raise
+            except ProviderHTTPError as exc:
+                err_code = "rate_limited" if exc.status_code == 429 else ("model_unavailable" if exc.status_code == 404 else "provider_error")
+                billing_possible = exc.status_code >= 500
+                store.finalize_run(
+                    run_id,
+                    status="failed",
+                    stage="provider_error",
+                    actual_usd=None if billing_possible else "0.000000",
+                    price_status=None,
+                    error_code=err_code,
+                    error_message=f"Provider returned status {exc.status_code}.",
+                    billing_may_still_apply=billing_possible,
+                    ledger_status="unknown" if billing_possible else "released",
+                )
+            except httpx.TimeoutException:
+                store.finalize_run(
+                    run_id,
+                    status="unknown",
+                    stage="timeout",
+                    error_code="timeout",
+                    error_message="Review provider request timed out; outcome unknown.",
+                    billing_may_still_apply=True,
+                    ledger_status="unknown",
+                )
+            except Exception:
+                store.finalize_run(
+                    run_id,
+                    status="failed",
+                    stage="error",
+                    error_code="internal_error",
+                    error_message="ServeLab review processing error.",
+                    billing_may_still_apply=True,
+                    ledger_status="unknown",
+                )
+            finally:
+                raw_bytes.clear()
+                overlay_bytes.clear()
+                active_tasks.pop(run_id, None)
+
+        task = asyncio.create_task(_execute_review())
+        active_tasks[run_id] = task
+        return JSONResponse(payload_or_snap, status_code=202)
+
     return [
         Route("/lab/v1/config", get_config, methods=["GET"]),
         Route("/lab/v1/runs", create_run, methods=["POST"]),
+        Route("/lab/v1/runs/{parent_run_id:str}/review", create_review, methods=["POST"]),
         Route("/lab/v1/runs/{run_id:str}", get_run, methods=["GET"]),
         Route("/lab/v1/runs/{run_id:str}/cancel", cancel_run, methods=["POST"]),
     ]

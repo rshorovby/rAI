@@ -678,3 +678,226 @@ def validate_analysis_result(
         "assessment": assessment,
     }
     return normalized, status, warnings
+
+
+# MARK: - S4 Review (targeted patch contract)
+
+SERVELAB_REVIEW_PROMPT_VERSION = "s4.0"
+VALID_REVIEW_FIELDS = frozenset({
+    "gripXY",
+    "elbowXYZ",
+    "hoopXY",
+    "hoopDeltaZ",
+    "twistDeg",
+    "ballXY",
+    "eventFrame",
+})
+
+SERVELAB_REVIEW_RESPONSE_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "schemaVersion",
+        "parentRunID",
+        "noChangesNeeded",
+        "summary",
+        "patches",
+    ],
+    "properties": {
+        "schemaVersion": {"type": "integer", "enum": [SERVELAB_SCHEMA_VERSION]},
+        "parentRunID": {"type": "string"},
+        "noChangesNeeded": {"type": "boolean"},
+        "summary": {"type": "string"},
+        "patches": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "frameID",
+                    "field",
+                    "xy",
+                    "xyz",
+                    "scalar",
+                    "eventKind",
+                    "eventFrameID",
+                    "confidence",
+                    "reason",
+                ],
+                "properties": {
+                    "frameID": {"type": "integer"},
+                    "field": {"type": "string", "enum": sorted(VALID_REVIEW_FIELDS)},
+                    "xy": {
+                        "type": ["array", "null"],
+                        "items": {"type": "number"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                    },
+                    "xyz": {
+                        "type": ["array", "null"],
+                        "items": {"type": "number"},
+                        "minItems": 3,
+                        "maxItems": 3,
+                    },
+                    "scalar": {"type": ["number", "null"]},
+                    "eventKind": {"type": ["string", "null"]},
+                    "eventFrameID": {"type": ["integer", "null"]},
+                    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                    "reason": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+
+def estimate_max_review_usd(
+    pair_count: int,
+    max_output_tokens: int,
+    model: str = DEFAULT_MODEL,
+) -> Optional[Decimal]:
+    """Conservative pre-flight upper bound for S4 Review (2 images per frame: raw + overlay)."""
+    normalized_model = (model or "").strip().lower()
+    if normalized_model not in _RATES:
+        return None
+    rates = _RATES[normalized_model]["standard"]
+    est_input_tokens = 2000 + max(1, pair_count) * 2 * 430
+    est_output = min(max(800, max_output_tokens), 4500)
+    est_usd = (
+        Decimal(est_input_tokens) * rates["cache_write_30m"]
+        + Decimal(est_output) * rates["output"]
+    ) / _ONE_MILLION
+    return est_usd.quantize(Decimal("0.000001"))
+
+
+def build_servelab_review_prompt(manifest: dict[str, Any], locale: str = "ru") -> str:
+    coords = manifest["coordinates"]
+    w = coords["width"]
+    h = coords["height"]
+    side = manifest["side"]
+    parent_run_id = manifest["parentRunID"]
+    lang_line = (
+        "Write summary and patch reasons in Russian (clear, concise, technical)."
+        if locale.startswith("ru")
+        else "Write summary and patch reasons in English (clear, concise, technical)."
+    )
+    return (
+        "You are ServeLab Review (S4), a targeted single-camera tennis serve QA reviewer.\n"
+        f"Parent Auto runID: {parent_run_id}. Coordinate space: width={w}, height={h}, origin=topLeft, +z toward camera.\n"
+        f"Dominant serving hand: {side}.\n"
+        "For each suspicious frame you receive TWO images in order:\n"
+        "  1) RAW frame (original pixels, no overlay)\n"
+        "  2) OVERLAY frame showing the CURRENT Auto estimate:\n"
+        "     - Yellow/lime (#E3FF60): current racket shaft (grip -> hoop) and hoop circle\n"
+        "     - Cyan (#00F6FF): current dominant elbow and wrist\n"
+        "     - Orange (#FF8835): current ball estimate\n"
+        "Rules:\n"
+        "- Only inspect the provided frames and current Auto values. Never reference any other video.\n"
+        "- Propose patches ONLY where the overlay visibly disagrees with the raw frame (e.g. racket hoop off-target, contact/drop misalignment, elbow jump, ball off-target).\n"
+        "- Do NOT guess 3D depth (hoopDeltaZ) from a single 2D frame unless foreshortening and adjacent frames clearly prove it.\n"
+        "- Return at most 24 patches, strictly for provided frameIDs and allowed fields:\n"
+        "  gripXY (fill xy), elbowXYZ (fill xyz), hoopXY (fill xy), hoopDeltaZ (fill scalar), twistDeg (fill scalar), ballXY (fill xy), eventFrame (fill eventKind + eventFrameID).\n"
+        "- For unused value slots on a patch, set them to null.\n"
+        "- If the current Auto overlay already matches the raw frames well, set noChangesNeeded=true and patches=[].\n"
+        f"- {lang_line}\n"
+        "Return ONLY valid JSON matching the schema."
+    )
+
+
+def validate_review_result(
+    raw: Any,
+    *,
+    expected_frame_ids: list[int],
+    width: float,
+    height: float,
+    parent_run_id: str,
+) -> tuple[dict[str, Any], str, list[str]]:
+    """Validate and normalize S4 Review patches; rejects out-of-window or out-of-bounds edits."""
+    warnings: list[str] = []
+    if not isinstance(raw, dict):
+        raise ValueError("Review result must be a JSON object")
+
+    expected_set = set(expected_frame_ids)
+    summary = str(raw.get("summary") or "").strip()[:1000]
+    no_changes = bool(raw.get("noChangesNeeded", False))
+    raw_patches = raw.get("patches")
+    clean_patches: list[dict[str, Any]] = []
+
+    if isinstance(raw_patches, list):
+        for item in raw_patches[:24]:
+            if not isinstance(item, dict):
+                warnings.append("non_object_patch")
+                continue
+            fid = item.get("frameID")
+            if not isinstance(fid, int) or isinstance(fid, bool):
+                warnings.append("invalid_patch_frame_id")
+                continue
+            field = str(item.get("field") or "").strip()
+            if field not in VALID_REVIEW_FIELDS:
+                warnings.append(f"disallowed_field:{field}")
+                continue
+            if field != "eventFrame" and fid not in expected_set:
+                warnings.append(f"out_of_window_frame:{fid}")
+                continue
+
+            conf = _clamp_conf(item.get("confidence", 0.0), warnings, f"patch_conf:{fid}:{field}")
+            reason = str(item.get("reason") or "").strip()[:300]
+
+            clean_xy: Optional[list[float]] = None
+            clean_xyz: Optional[list[float]] = None
+            clean_scalar: Optional[float] = None
+            clean_ev_kind: Optional[str] = None
+            clean_ev_fid: Optional[int] = None
+
+            if field in ("gripXY", "hoopXY", "ballXY"):
+                clean_xy = _valid_pair(item.get("xy"), width, height, warnings, f"patch_{field}:{fid}")
+                if clean_xy is None:
+                    continue
+            elif field == "elbowXYZ":
+                clean_xyz = _valid_triple(item.get("xyz"), width, height, warnings, f"patch_elbow:{fid}")
+                if clean_xyz is None:
+                    continue
+            elif field == "hoopDeltaZ":
+                val = item.get("scalar")
+                if not _is_finite_num(val) or abs(float(val)) > max(width, height):
+                    warnings.append(f"invalid_patch_dz:{fid}")
+                    continue
+                clean_scalar = float(val)
+            elif field == "twistDeg":
+                val = item.get("scalar")
+                if not _is_finite_num(val) or abs(float(val)) > 3600.0:
+                    warnings.append(f"invalid_patch_twist:{fid}")
+                    continue
+                clean_scalar = float(val)
+            elif field == "eventFrame":
+                ev_kind = str(item.get("eventKind") or "").strip()
+                ev_fid = item.get("eventFrameID")
+                if ev_kind not in VALID_EVENT_KINDS or not isinstance(ev_fid, int) or isinstance(ev_fid, bool) or ev_fid < 0:
+                    warnings.append(f"invalid_patch_event:{ev_kind}")
+                    continue
+                clean_ev_kind = ev_kind
+                clean_ev_fid = int(ev_fid)
+
+            clean_patches.append({
+                "frameID": int(fid),
+                "field": field,
+                "xy": clean_xy,
+                "xyz": clean_xyz,
+                "scalar": clean_scalar,
+                "eventKind": clean_ev_kind,
+                "eventFrameID": clean_ev_fid,
+                "confidence": conf,
+                "reason": reason,
+            })
+
+    if not clean_patches:
+        no_changes = True
+
+    normalized = {
+        "schemaVersion": SERVELAB_SCHEMA_VERSION,
+        "parentRunID": parent_run_id,
+        "noChangesNeeded": no_changes,
+        "summary": summary or ("Изменения не требуются." if no_changes else "Точечные исправления применены."),
+        "patches": clean_patches,
+    }
+    return normalized, "completed", warnings

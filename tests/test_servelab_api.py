@@ -349,3 +349,121 @@ def test_cancel_after_provider_start_marks_billing_may_apply(tmp_path):
         assert cancel.status_code == 200
         assert cancel.json()["status"] == "cancelled"
         assert cancel.json()["billingMayStillApply"] is True
+
+
+def _make_review_files(parent_run_id: str, frame_ids: list[int], jpeg_bytes: bytes = b"\xff\xd8\xff\xe0TESTJPEG"):
+    manifest = {
+        "schemaVersion": 1,
+        "parentRunID": parent_run_id,
+        "parentMotionSHA256": "abc123def456",
+        "coordinates": {"width": 360, "height": 640, "origin": "topLeft", "z": "towardCameraPx"},
+        "side": "right",
+        "locale": "ru",
+        "frames": [
+            {
+                "frameID": fid,
+                "timeSeconds": round(fid / 60.0, 4),
+                "reasons": ["low_hoop_conf"],
+                "current": {"hoopXY": [180.0, 220.0], "twistDeg": 30.0},
+            }
+            for fid in frame_ids
+        ],
+    }
+    files = {}
+    for fid in frame_ids:
+        files[f"raw_{fid}"] = (f"raw_{fid}.jpg", jpeg_bytes, "image/jpeg")
+        files[f"overlay_{fid}"] = (f"overlay_{fid}.jpg", jpeg_bytes, "image/jpeg")
+    return {"manifest": json.dumps(manifest)}, files
+
+
+def test_review_lifecycle_validation_and_no_second_review_loop(tmp_path):
+    calls = []
+
+    async def fake_provider(_key, payload):
+        calls.append(payload)
+        schema_name = payload.get("text", {}).get("format", {}).get("name")
+        if schema_name == "servelab_review":
+            return _provider_resp({
+                "schemaVersion": 1,
+                "parentRunID": "lab-parent-1",
+                "noChangesNeeded": False,
+                "summary": "Уточнён обод на кадре 20.",
+                "patches": [
+                    {
+                        "frameID": 20,
+                        "field": "hoopXY",
+                        "xy": [186.0, 212.0],
+                        "xyz": None,
+                        "scalar": None,
+                        "eventKind": None,
+                        "eventFrameID": None,
+                        "confidence": 0.91,
+                        "reason": "Обод выше на 8 px.",
+                    },
+                    {
+                        "frameID": 999,
+                        "field": "hoopXY",
+                        "xy": [100.0, 100.0],
+                        "xyz": None,
+                        "scalar": None,
+                        "eventKind": None,
+                        "eventFrameID": None,
+                        "confidence": 0.8,
+                        "reason": "Должен быть отфильтрован (вне окна).",
+                    },
+                ],
+            })
+        return _provider_resp(_make_valid_output([0, 10, 20]))
+
+    with patch.object(storage, "DB_PATH", tmp_path / "http.db"):
+        client = _build_client(tmp_path, fake_provider, token="t7")
+        headers = {"X-ServeLab-Token": "t7"}
+
+        # First create an Auto run.
+        data_a, files_a = _make_files(_make_manifest([0, 10, 20]))
+        r_auto = client.post("/lab/v1/runs", headers={**headers, "Idempotency-Key": "auto-for-rev"}, data=data_a, files=files_a)
+        assert r_auto.status_code == 202
+        auto_id = r_auto.json()["runID"]
+        _wait_terminal(client, auto_id, headers)
+
+        # Now run S4 Review on that Auto run.
+        data_r, files_r = _make_review_files(auto_id, [10, 20])
+        r_rev = client.post(
+            f"/lab/v1/runs/{auto_id}/review",
+            headers={**headers, "Idempotency-Key": "rev-1"},
+            data=data_r,
+            files=files_r,
+        )
+        assert r_rev.status_code == 202
+        rev_id = r_rev.json()["runID"]
+        assert rev_id.startswith("rev-")
+        snap = _wait_terminal(client, rev_id, headers)
+        assert snap["status"] == "completed"
+        assert snap["mode"] == "auto_review"
+        assert snap["parentRunID"] == auto_id
+        # Out-of-window frame 999 must be filtered out; frame 20 patch kept.
+        assert len(snap["result"]["patches"]) == 1
+        assert snap["result"]["patches"][0]["frameID"] == 20
+        assert any("out_of_window_frame:999" in w for w in snap["warnings"])
+
+        # Idempotent replay returns 200 without another provider call.
+        r_replay = client.post(
+            f"/lab/v1/runs/{auto_id}/review",
+            headers={**headers, "Idempotency-Key": "rev-1"},
+            data=data_r,
+            files=files_r,
+        )
+        assert r_replay.status_code == 200
+        assert r_replay.json()["runID"] == rev_id
+        assert len(calls) == 2
+
+        # Second Review on a Review run must be forbidden (400 review_loop_forbidden).
+        data_r2, files_r2 = _make_review_files(rev_id, [10, 20])
+        r_loop = client.post(
+            f"/lab/v1/runs/{rev_id}/review",
+            headers={**headers, "Idempotency-Key": "rev-loop"},
+            data=data_r2,
+            files=files_r2,
+        )
+        assert r_loop.status_code == 400
+        assert r_loop.json()["errorCode"] == "review_loop_forbidden"
