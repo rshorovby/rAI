@@ -8,3 +8,4 @@ PyJWT==2.9.0
 cryptography==43.0.3
 mediapipe==1.2.3
 numpy==2.0.2
+app-store-server-library==4.0.0

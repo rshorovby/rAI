@@ -1,4 +1,4 @@
-"""HTTP API канала iOS. Без IAP."""
+"""HTTP API канала iOS."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from starlette.routing import Route
 
 import coach_media
 import drills
+import ios_premium as premium
 import services
 import storage
 from i18n import resolve_ui_lang
@@ -444,7 +445,7 @@ def create_app(
         if upload is None:
             return JSONResponse({"error": "video required"}, status_code=400)
         stroke, strokes, look, comment, language_code = _parse_job_intake(form)
-        if not services.has_quota(player_id):
+        if not premium.enabled() and not services.has_quota(player_id):
             return JSONResponse({"error": "quota"}, status_code=403)
         suffix = ".mp4"
         filename = getattr(upload, "filename", "") or ""
@@ -456,7 +457,11 @@ def create_app(
         tmp.close()
         path = tmp.name
         cleaned = False
+        ticket = None
         try:
+            ticket = await asyncio.to_thread(premium.reserve, player_id, "video")
+            if ticket is None:
+                return JSONResponse({"error": "quota"}, status_code=403)
             video_context = {
                 "stroke": stroke,
                 "strokes": strokes,
@@ -482,8 +487,11 @@ def create_app(
                     source_channel=storage.CHANNEL_IOS,
                 )
             job = storage.get_review_job(job_id)
+            await asyncio.to_thread(premium.settle, ticket, True)
+            ticket = None
             background = None
             if after_ios_job is not None:
+
                 async def _after_forum() -> None:
                     try:
                         await after_ios_job(job_id, player_id, path)
@@ -498,6 +506,8 @@ def create_app(
         finally:
             if not cleaned:
                 Path(path).unlink(missing_ok=True)
+            if ticket:
+                await asyncio.to_thread(premium.settle, ticket, False)
 
     async def list_jobs(request: Request) -> Response:
         try:
@@ -669,7 +679,11 @@ def create_app(
             return JSONResponse({"messages": messages})
         if not gate.try_enter(job_id):
             return JSONResponse({"error": "busy"}, status_code=409)
+        ticket = None
         try:
+            ticket = await asyncio.to_thread(premium.reserve, player_id, "ai")
+            if ticket is None:
+                return JSONResponse({"error": "quota"}, status_code=403)
             history = storage.job_chat_history(job_id)
             runner = chat or services.answer_job_followup
             try:
@@ -689,9 +703,13 @@ def create_app(
             if not reply:
                 return JSONResponse({"error": "chat failed"}, status_code=502)
             messages = storage.append_job_chat_turn(job_id, text, reply)
+            await asyncio.to_thread(premium.settle, ticket, True)
+            ticket = None
             return JSONResponse({"messages": messages})
         finally:
             gate.leave(job_id)
+            if ticket:
+                await asyncio.to_thread(premium.settle, ticket, False)
 
     async def get_job_media(request: Request) -> Response:
         try:
@@ -713,7 +731,41 @@ def create_app(
             media_type=msg.get("media_mime") or "audio/mp4",
         )
 
+    premium.initialize()
+
+    async def premium_request(request: Request) -> Response:
+        action = request.url.path.rsplit("/", 1)[-1]
+        notification = action == "notifications"
+        try:
+            player = None if notification else _bearer_player(request)
+        except AuthError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=401)
+        if request.method == "GET":
+            state = await asyncio.to_thread(premium.status, player)
+            return JSONResponse(state, headers={"Cache-Control": "no-store"})
+        if not premium.enabled():
+            return Response(status_code=404)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError()
+            if action == "events":
+                await asyncio.to_thread(premium.track, player, body)
+                return Response(status_code=204)
+            await asyncio.to_thread(premium.ingest, body, notification, player)
+        except premium.WrongOwner:
+            return Response(status_code=204 if notification else 409)
+        except ValueError:
+            return JSONResponse({"error": "invalid payload"}, status_code=400)
+        if notification:
+            return Response(status_code=204)
+        return JSONResponse(await asyncio.to_thread(premium.status, player))
+
     routes = [
+        Route("/v1/premium", premium_request, methods=["GET"]),
+        Route("/v1/premium/transactions", premium_request, methods=["POST"]),
+        Route("/v1/premium/notifications", premium_request, methods=["POST"]),
+        Route("/v1/premium/events", premium_request, methods=["POST"]),
         Route("/v1/auth/apple", auth_apple, methods=["POST"]),
         Route("/v1/auth/guest", auth_guest, methods=["POST"]),
         Route("/v1/me", me, methods=["GET"]),
