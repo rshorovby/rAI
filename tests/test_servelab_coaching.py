@@ -40,6 +40,11 @@ def test_coaching_schema_and_prompt_agree():
     assert all(kind in prompt for kind in TARGETS)
     assert "hoop_visible" in prompt
     assert "Russian" in prompt
+    assert "estimatedDepth" in prompt
+    assert "tilted shoulder line" in prompt
+    assert "distinct images" in prompt
+    assert "event_leg_load" not in prompt
+    assert "ball/audio hints" not in prompt
 
 
 def test_landing_validated_in_partial_response():

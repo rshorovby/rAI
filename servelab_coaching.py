@@ -74,17 +74,24 @@ Return one phaseCue per kind, in this order. Allowed target after each kind:
     + "\n".join(f"{k}: {', '.join(v)}" for k, v in TARGETS.items())
     + """
 For each use the corresponding event frameID from supplied images and 1-5
-evidence frameIDs including that frame. Use event_leg_load or visible peak knee
+distinct evidence frameIDs including that frame. For leg_load use peak knee
 flexion from toss through trophy (may coincide). Use status keep or improve,
 one short visible observation (what worked or went wrong), text = one specific
 action to repeat or change, and one matching target. No forced criticism.
-If unclear, use unavailable, target none, text explaining why, observation empty,
-frameID null when missing. Use null landing except for the landing cue.
-Check stance stability (both platform and pinpoint are valid), toss drift and
-chasing, knee reload or early drive, tossing arm collapse or low elbow, pause
-or smooth reversal in the drop, high reach versus late contact, and continuous
-follow-through versus braking. Do not prescribe a fixed knee angle or jump.
-Do not judge grip or string angle. Use wrist or elbow if the hoop is hidden.
+If unclear, use unavailable, target none, text explaining why, observation empty.
+If missing, use null frameID and empty evidence. Use null landing except for the landing cue.
+Distinguish position from change. For movement compare the same reference
+across distinct images. Check elbow against the extended tilted shoulder line.
+Being below one shoulder alone does not establish a fault. Do not infer
+pauses, braking or smoothness across gaps. Check contrary evidence before
+choosing improve. Keep summary, focus and drill grounded in supported cues.
+Preserve uncertainty throughout. Without a clear fault reinforce a strength.
+Check stance stability (platform or pinpoint), toss drift and chasing,
+knee reload or early drive, tossing arm collapse, reversal in the drop,
+reach and wrist travel. Do not prescribe a fixed knee angle or jump.
+Do not judge grip or string angle. With hidden or estimated hoop, avoid claims
+about racket head position. For racket_drop use wrist or elbow, for contact
+use arm or visible ball. If none are visible use unavailable.
 Landing: compare both heels, toes and ankles before and after first floor
 contact. Identify anatomical foot from images, never from handedness. soleXY
 is the first contact point, baselineXY two visible baseline endpoints [x,y,x,y].
@@ -93,7 +100,7 @@ balance only with a suitable view and evidence of recovery 0.3-0.5s later.
 A fall requires torso lean and a corrective step, not displacement alone.
 Left/right for falls is screen direction. Use unknown independently per field.
 If feet cropped or no takeoff, use unavailable and no invented touchdown.
-Limit text and observation to 12 words each. Never reference a frame that was not provided.
+Limit text and observation to 12 words each.
 """
 )
 
