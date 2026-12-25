@@ -73,3 +73,42 @@
 - **Неизвестный usage (R2):** если провайдер не вернул `input_tokens`/`output_tokens` (или оба равны 0) для известной модели, сервер сохраняет `costUSD = null`, `priceStatus = "unknown_usage"`, `billingMayStillApply = true` и удерживает `reservedUSD` в `servelab_spend_ledger` (`status = 'unknown'`).
 - **Версии и родитель Review (R7):** до чтения/резерва сервер проверяет, что родитель существует и принадлежит `owner_scope` (`404 parent_not_found`), не истёк (`410 parent_expired`), не является `auto_review` (`400 review_loop_forbidden`), имеет `mode == "auto"` (`400 invalid_parent_mode`), завершён со статусом `completed`/`partial` и непустым результатом (`409 parent_not_ready`). `parentResultSHA256` — канонический SHA-256 серверного результата Auto (проверяется константным сравнением, иначе `409 parent_version_mismatch`); `parentMotionSHA256` — SHA-256 локального `motion.json` Auto после fusion (формат 64-hex). Офлайн Replay B не имеет серверного `parentRunID` и не допускается на серверный Review.
 - **Контракт ответа `result` для Review:** `{schemaVersion, parentRunID, noChangesNeeded, summary, patches[]}` (до 24 патчей в пределах whitelist `gripXY`, `elbowXYZ`, `hoopXY`, `hoopDeltaZ`, `twistDeg`, `ballXY`, `eventFrame` и переданных `frameID`).
+
+### Парный разбор одной подачи (Debug, #249–250)
+
+Отдельный маршрут с обычной iOS Bearer-сессией. Доступ только при заданном
+`SERVE_PAIR_PLAYER_ID`, совпадающем с серверным player_id, и настроенных
+ключах Gemini и OpenAI. Токен ServeLab не даёт доступа. Без записи в jobs,
+прогресс, квоты и Forum. На сервере используются `SERVELAB_MODEL` и
+`SERVE_PAIR_GEMINI_MODEL` (по умолчанию GEMINI_MODEL_PRO или GEMINI_MODEL).
+Отдельные лимиты оценочной стоимости в USD `SERVE_PAIR_MAX_USD` (1 за пару)
+и `SERVE_PAIR_SERIES_USD` (5 за серию, идентификатор `SERVE_PAIR_SERIES`,
+по умолчанию pilot-1). При смене серии сохраняется доступ к старым голосам.
+До включения проверить тарифы в pricing.py и servelab_schema.py.
+
+- GET /lab/v1/pairs/config → 200 `{"enabled":true}`. Без сессии 401, для другого аккаунта или при отключении 404.
+- POST /lab/v1/pairs/{uuid} → 202. Multipart как Auto с manifest и frame_{id},
+  до 46 JPEG, manifest.comment для комментария. UUID создаёт клиент на подтверждении.
+  Повтор с тем же содержимым возвращает прежнее состояние, с другим 409. 429 при исчерпании бюджета.
+- GET /lab/v1/pairs/{uuid} → 202 `{"state":"running"}` либо 200
+  `{"state":"ready","variants":[{"status":"completed","result":{...},"nextVideo":"..."},{"status":"failed"}]}`.
+  Порядок A,B случайный и фиксируется при запуске. result в формате ServeLab s3.2,
+  включая assessment, восемь phaseCues и геометрию. partial допускает неполную геометрию.
+- POST /lab/v1/pairs/{uuid}/vote с JSON `{"choice":"A","reason":"..."}`.
+  Для полных пар choice равен A, B, tie или neither. При сбое доступен только incomplete.
+  Повтор того же голоса допустим, смена запрещена (409). Ответ и последующие GET
+  дополнительно содержат choice и metrics в порядке A,B с model, elapsedMs,
+  usd (строка или null), сведениями о расходе и версии. Тело запроса, видео,
+  контекст игрока и исходный ответ провайдера в базе не сохраняются.
+  Валидированные ответы доступны в течение SERVELAB_RETENTION_HOURS,
+  затем 410. В журнале остаются ключ дедупликации, результаты голосования и расходы.
+
+Локальная сводка по серии на сервере доступна через
+`.venv/bin/python serve_pairs.py`. Команда только читает БД и не вызывает модели.
+По неоценённым парам показывает только количество. Для оценённых группирует
+победы, сбои, частичные разборы, медиану, p95 и оценку цены по версии модели
+и протокола. Время считается по валидным ответам. В расходы входят и
+оплаченные сбои. Неизвестная стоимость делает итоговую цену недоступной.
+Валидность здесь означает прохождение технических проверок. Качество советов
+оценивается голосованием и ручной сверкой видео. Перед зачётной серией
+задать новый идентификатор и лимит, достаточный для выбранного числа пар.

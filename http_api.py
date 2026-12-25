@@ -746,4 +746,8 @@ def create_app(
 
         if servelab_api.is_enabled():
             routes.extend(servelab_api.build_routes(bearer_player=_bearer_player))
+        if os.getenv("SERVE_PAIR_PLAYER_ID", "").strip():
+            import serve_pairs
+
+            routes.extend(serve_pairs.routes(_bearer_player))
     return Starlette(routes=routes)
