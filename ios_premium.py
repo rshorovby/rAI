@@ -1,10 +1,8 @@
 """Entitlements and usage isolated from Telegram billing."""
 
-import calendar
 import json
 import os
 import time
-from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
@@ -88,49 +86,35 @@ def _account(db, player):
     ).fetchone()[0]
 
 
-def month_window(started, now):
-    start = datetime.fromtimestamp(started, timezone.utc)
-    today = datetime.fromtimestamp(now, timezone.utc)
-
-    def anchor(index):
-        year, month = divmod(index, 12)
-        month += 1
-        day = min(start.day, calendar.monthrange(year, month)[1])
-        return int(start.replace(year=year, month=month, day=day).timestamp())
-
-    i = today.year * 12 + today.month - 1
-    if anchor(i) > now:
-        i -= 1
-    return anchor(i), anchor(i + 1)
-
-
 def _status(db, player, now):
     token = _account(db, player)
     tx = db.execute(
         "SELECT * FROM ios_transactions WHERE player=? AND started<=? ORDER BY started DESC,signed DESC LIMIT 1",
         (player, now),
     ).fetchone()
-    plan = expires = reset = None
-    period = "free"
     if tx and not tx["revoked"] and tx["expires"] > now:
         plan, expires = tx["plan"], tx["expires"]
-        start, end = month_window(tx["started"], now)
-        period = f"{tx['tx']}/{start}"
-        reset = min(end, expires)
-    used = dict(
-        db.execute(
-            "SELECT kind,count(*) FROM ios_usage WHERE player=? AND period=? AND (done=1 OR reserved>?) GROUP BY kind",
-            (player, period, now - 1800),
+        period = f"premium/{tx['tx']}"
+        videos = questions = None
+    else:
+        plan = expires = None
+        period = "free"
+        used = dict(
+            db.execute(
+                "SELECT kind,count(*) FROM ios_usage WHERE player=? AND period=? AND (done=1 OR reserved>?) GROUP BY kind",
+                (player, period, now - 1800),
+            )
         )
-    )
+        videos = max(0, 1 - used.get("video", 0))
+        questions = max(0, 2 - used.get("ai", 0))
     return period, dict(
         enabled=True,
         accountToken=token,
         plan=plan,
         expiresAt=expires,
-        resetsAt=reset,
-        videosLeft=max(0, (12 if plan else 1) - used.get("video", 0)),
-        questionsLeft=None if plan else max(0, 2 - used.get("ai", 0)),
+        resetsAt=None,
+        videosLeft=videos,
+        questionsLeft=questions,
     )
 
 

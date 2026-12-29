@@ -1,6 +1,6 @@
 # HTTP-контракт канала iOS
 
-Источник: `PRODUCT_IOS.md`, lock rallyiOS 18–35. IAP/проверка чеков **не входят**.
+Источник: `PRODUCT_IOS.md`, lock rallyiOS 18–35. Проверка покупок Apple описана в разделе Premium iOS.
 
 База: `/v1`. Авторизация: `Authorization: Bearer <opaque token>` (кроме `POST /v1/auth/apple`).  
 Процесс: тот же, что бот. Снаружи: nginx + TLS на том же Droplet.
@@ -78,12 +78,14 @@
 
 Отдельный IOS_PREMIUM_ENABLED=1, по умолчанию выключен. Глобальную монетизацию бота не включать. Все маршруты с Bearer кроме уведомлений Apple. В выключенном режиме GET возвращает только enabled=false, продаж и новых квот нет.
 
-- GET /v1/premium → enabled, accountToken (UUID для StoreKit), plan (monthly/yearly/null), expiresAt и resetsAt (UTC Unix seconds или null), videosLeft и questionsLeft (null у Premium для вопросов). Один успешный разбор и два ответа ИИ на Free за всё время, 12 видео за месяц с даты транзакции на Premium. Нет импорта старых данных.
+- `GET /v1/premium` при включённом Premium возвращает `enabled=true`, `accountToken` (UUID для StoreKit), `plan`, `expiresAt`, `resetsAt`, `videosLeft` и `questionsLeft`.
+  - **Premium** на месяц или год, включая действующий пробный период, даёт безлимитные видеоразборы и ответы ИИ. При `plan="monthly"` или `"yearly"` поля `videosLeft`, `questionsLeft` и `resetsAt` равны JSON `null`. Прежний расход не ограничивает доступ. Клиент обновляет статус при наступлении `expiresAt` (секунды Unix, UTC). Старые клиенты, требующие числовой `videosLeft`, нужно обновить до включения продаж.
+  - **Free** даёт один успешный видеоразбор и два ответа ИИ за всё время. `videosLeft` и `questionsLeft` содержат числовые остатки, `plan`, `expiresAt` и `resetsAt` равны `null`. После истечения или отзыва подписки возвращается прежний остаток Free. Разборы и ответы за время Premium его не расходуют.
 - POST /v1/premium/transactions с JSON signedTransaction (JWS Apple) → тот же статус. Верификация подписи, приложения, окружения, продукта и владельца на сервере. 409 при конфликте игрока. Повтор безопасен.
 - POST /v1/premium/notifications — Apple Server Notifications V2, JSON signedPayload. Подписанные обновления учитываются по времени подписи. Истечение проверяется и без уведомления.
 - POST /v1/premium/events — JSON со строками name, source, plan. Ответ 204. Для пейвола с #248 добавляется variant. Значения a1 после анкеты, a2 при наличии разбора, standard для обычного экрана. Отдельно source принимает onboarding, report, video, chat или account. Один video может открыть a2 или standard. Для старых версий отсутствие variant допустимо. У onboarding_completed и report_viewed нет варианта.
 - paywall_viewed фиксирует открытие без выбранного тарифа. paywall_ready содержит реальный начальный план, paywall_load_failed фиксирует отсутствие цен после повторной попытки. plan_selected, purchase_started/cancelled/pending/failed, paywall_closed и free_analysis_selected различают выбор, покупку, крестик и бесплатный путь A1. restored, restore_empty и restore_failed отделены от покупки. plan принимает monthly, yearly либо пустую строку. Необязательное trialOffered («yes» или «no») означает наличие бесплатной недели в показанном списке. Транзакции и фактическую пробу фиксирует только сервер.
-- POST /v1/jobs и POST /v1/jobs/{id}/messages для target=ai при исчерпании дают 403 с error=quota. Авторизация остаётся действительной. 401 завершает сессию. Чат тренера и чтение отчётов без новых ограничений.
+- POST /v1/jobs и POST /v1/jobs/{id}/messages для target=ai при исчерпании соответствующего лимита Free дают 403 с error=quota. Авторизация остаётся действительной. 401 завершает сессию. Чат тренера и чтение отчётов без новых ограничений.
 
 Обязательные настройки при включении: IOS_PRODUCT_MONTHLY, IOS_PRODUCT_YEARLY (разные ID из App Store Connect), APPLE_BUNDLE_ID, IOS_APP_APPLE_ID (число), IOS_STORE_ENVIRONMENT (Sandbox или Production), IOS_APPLE_ROOTS (пути к доверенным DER-корням Apple через двоеточие). Сервер проверяет подписи официальной библиотекой Apple с online checks. Разные окружения используют отдельные базы и URL уведомлений. Включение только после проверки конфигурации и совместимости клиентов. Покупки Xcode не отправлять в production. Нужен свежий accountToken из GET перед покупкой. Снятие автопродления сохраняет доступ до expiresAt. Учёт без Billing Grace Period. Приватный ключ для проверки входящих JWS не требуется.
 

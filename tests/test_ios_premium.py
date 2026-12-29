@@ -1,6 +1,5 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -94,13 +93,13 @@ def test_chat_does_not_limit_coach(setup):
     assert client.get(url).status_code == 200
 
 
-def test_verified_transaction_quota_refund_and_ownership(setup):
+def test_verified_transaction_replay_refund_and_ownership(setup):
     client, player, tx = setup
     path = "/v1/premium/transactions"
     data = {"signedTransaction": "value"}
     for _ in range(2):
         state = client.post(path, json=data).json()
-        assert state["plan"] == "yearly" and state["videosLeft"] == 12
+        assert state["plan"] == "yearly" and state["videosLeft"] is None
     with storage._connect() as db:
         assert (
             db.execute(
@@ -108,9 +107,6 @@ def test_verified_transaction_quota_refund_and_ownership(setup):
             ).fetchone()[0]
             == 1
         )
-    for _ in range(12):
-        premium.settle(premium.reserve(player, "video"), True)
-    assert premium.reserve(player, "video") is None
     other = client.post("/v1/auth/apple", json={"identity_token": "other"}).json()
     assert (
         client.post(
@@ -128,7 +124,8 @@ def test_verified_transaction_quota_refund_and_ownership(setup):
     )
     tx.signedDate -= 100
     tx.revocationDate = None
-    assert client.post(path, json=data).json()["plan"] is None
+    state = client.post(path, json=data).json()
+    assert state["plan"] is None and state["videosLeft"] == 1
     tx.productId = "unknown"
     assert client.post(path, json=data).status_code == 400
 
@@ -147,13 +144,59 @@ def test_expired_and_renewed(setup):
     assert premium.status(player)["plan"] == "monthly"
 
 
-def test_month_boundary():
-    def stamp(month, day):
-        return int(datetime(2028, month, day, 14, tzinfo=timezone.utc).timestamp())
+@pytest.mark.parametrize(
+    "product,plan,offer",
+    [("M", "monthly", None), ("Y", "yearly", None), ("Y", "yearly", "FREE_TRIAL")],
+)
+def test_unlimited_video_jobs_after_legacy_quota(setup, product, plan, offer):
+    client, player, tx = setup
+    tx.productId = product
+    tx.rawOfferDiscountType = offer
+    started = tx.purchaseDate // 1000
+    premium.accept(tx, player)
+    with storage._connect() as db:
+        db.executemany(
+            "INSERT INTO ios_usage VALUES (?,?,?,'video',?,1)",
+            [
+                (str(i), player, f"{tx.transactionId}/{started}", started)
+                for i in range(12)
+            ],
+        )
+    state = client.post(
+        "/v1/premium/transactions", json={"signedTransaction": "value"}
+    ).json()
+    assert state["plan"] == plan and state["expiresAt"] == tx.expiresDate // 1000
+    assert state["videosLeft"] is state["questionsLeft"] is state["resetsAt"] is None
+    files = {"video": ("clip.mp4", b"data", "video/mp4")}
+    for _ in range(14):
+        assert client.post("/v1/jobs", files=files).status_code == 201
+    assert client.get("/v1/premium").json() == state
+    with storage._connect() as db:
+        counts = dict(
+            db.execute(
+                "SELECT event_type,count(*) FROM events WHERE user_id=? GROUP BY event_type",
+                (player,),
+            )
+        )
+    assert counts["ios_analysis_completed"] == 14
+    assert "ios_quota_reached" not in counts
 
-    start = stamp(1, 31)
-    assert premium.month_window(start, stamp(2, 29) - 1) == (start, stamp(2, 29))
-    assert premium.month_window(start, stamp(2, 29)) == (stamp(2, 29), stamp(3, 31))
+
+def test_exhausted_free_to_trial_and_back_at_expiry(setup, monkeypatch):
+    client, player, tx = setup
+    files = {"video": ("clip.mp4", b"data", "video/mp4")}
+    assert client.post("/v1/jobs", files=files).status_code == 201
+    assert client.post("/v1/jobs", files=files).status_code == 403
+    premium.accept(tx, player)
+    expires = tx.expiresDate // 1000
+    monkeypatch.setattr(premium, "time", SimpleNamespace(time=lambda: expires - 1))
+    assert client.post("/v1/jobs", files=files).status_code == 201
+    monkeypatch.setattr(premium, "time", SimpleNamespace(time=lambda: expires))
+    state = client.get("/v1/premium").json()
+    assert state["plan"] is state["expiresAt"] is state["resetsAt"] is None
+    assert (state["videosLeft"], state["questionsLeft"]) == (0, 2)
+    response = client.post("/v1/jobs", files=files)
+    assert response.status_code == 403 and response.json() == {"error": "quota"}
 
 
 def test_analytics_allowlist(setup):
