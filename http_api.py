@@ -16,9 +16,12 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
+import apple_link
 import coach_media
 import drills
 import ios_premium as premium
+import premium_release
+import sandbox_spend
 import services
 import storage
 from i18n import resolve_ui_lang
@@ -281,6 +284,8 @@ def create_app(
         audience = os.getenv("APPLE_BUNDLE_ID", "").strip() or None
 
         def _verify_apple(token: str) -> str:
+            if not audience:
+                raise ValueError("Apple audience is not configured")
             return verify_apple_identity_token(token, audience=audience)
 
         verify_apple = _verify_apple
@@ -296,7 +301,7 @@ def create_app(
         try:
             sub = apple_verifier(token)
         except Exception:
-            logger.exception("apple token verify failed")
+            logger.warning("apple token verify failed")
             return JSONResponse({"error": "invalid apple token"}, status_code=401)
         player_id = storage.get_or_create_apple_player(sub)
         given = (
@@ -354,6 +359,7 @@ def create_app(
             player_id = _bearer_player(request)
         except AuthError as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
+        await asyncio.to_thread(premium.delete_sandbox_profile, player_id)
         storage.delete_player_account(player_id)
         return Response(status_code=204)
 
@@ -440,28 +446,37 @@ def create_app(
             player_id = _bearer_player(request)
         except AuthError as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
+        try:
+            environment = await asyncio.to_thread(
+                premium_release.execution_environment, player_id, request.state.token
+            )
+        except PermissionError:
+            return JSONResponse(
+                {"error": "sandbox_execution_disabled"}, status_code=403
+            )
         form = await request.form()
         upload = form.get("video")
         if upload is None:
             return JSONResponse({"error": "video required"}, status_code=400)
         stroke, strokes, look, comment, language_code = _parse_job_intake(form)
-        if not premium.enabled() and not services.has_quota(player_id):
-            return JSONResponse({"error": "quota"}, status_code=403)
         suffix = ".mp4"
         filename = getattr(upload, "filename", "") or ""
         if "." in filename:
             suffix = "." + filename.rsplit(".", 1)[-1]
-        data = await upload.read()
-        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-        tmp.write(data)
-        tmp.close()
-        path = tmp.name
+        ticket = await asyncio.to_thread(
+            premium.reserve, player_id, "video", environment
+        )
+        if ticket is None or (
+            ticket == "" and not await asyncio.to_thread(services.has_quota, player_id)
+        ):
+            return JSONResponse({"error": "quota"}, status_code=403)
+        path = None
         cleaned = False
-        ticket = None
         try:
-            ticket = await asyncio.to_thread(premium.reserve, player_id, "video")
-            if ticket is None:
-                return JSONResponse({"error": "quota"}, status_code=403)
+            data = await upload.read()
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                path = tmp.name
+                tmp.write(data)
             video_context = {
                 "stroke": stroke,
                 "strokes": strokes,
@@ -470,6 +485,8 @@ def create_app(
                 video_context["look"] = look
             if enqueue_ios_job is not None:
                 job_id = await asyncio.to_thread(
+                    sandbox_spend.run,
+                    environment,
                     enqueue_ios_job,
                     player_id,
                     path,
@@ -503,8 +520,12 @@ def create_app(
                 background = BackgroundTask(_after_forum)
                 cleaned = True
             return JSONResponse(_job_json(job), status_code=201, background=background)
+        except sandbox_spend.BudgetUnavailable:
+            return JSONResponse(
+                {"error": "sandbox_budget_unavailable"}, status_code=503
+            )
         finally:
-            if not cleaned:
+            if not cleaned and path is not None:
                 Path(path).unlink(missing_ok=True)
             if ticket:
                 await asyncio.to_thread(premium.settle, ticket, False)
@@ -584,6 +605,14 @@ def create_app(
                 return JSONResponse({"text": services.normalize_elaboration(saved)})
             except ValueError:
                 saved = None
+        try:
+            environment = await asyncio.to_thread(
+                premium_release.execution_environment, player_id, request.state.token
+            )
+        except PermissionError:
+            return JSONResponse(
+                {"error": "sandbox_execution_disabled"}, status_code=403
+            )
         block = services.elaboration_block(report, key)
         prompt = services.elaboration_prompt(
             lane, block, job.get("language_code") or "ru"
@@ -591,6 +620,8 @@ def create_app(
         runner = elaborate or services.elaborate_report
         try:
             text = await asyncio.to_thread(
+                sandbox_spend.run,
+                environment,
                 runner,
                 player_id,
                 report,
@@ -599,6 +630,10 @@ def create_app(
                 job.get("stroke") or "",
             )
             text = services.normalize_elaboration(text)
+        except sandbox_spend.BudgetUnavailable:
+            return JSONResponse(
+                {"error": "sandbox_budget_unavailable"}, status_code=503
+            )
         except ValueError:
             return JSONResponse({"error": "invalid elaboration"}, status_code=502)
         except Exception:
@@ -677,17 +712,29 @@ def create_app(
                 telegram_message_id=tg_msg_id if isinstance(tg_msg_id, int) else None,
             )
             return JSONResponse({"messages": messages})
+        try:
+            environment = await asyncio.to_thread(
+                premium_release.execution_environment, player_id, request.state.token
+            )
+        except PermissionError:
+            return JSONResponse(
+                {"error": "sandbox_execution_disabled"}, status_code=403
+            )
         if not gate.try_enter(job_id):
             return JSONResponse({"error": "busy"}, status_code=409)
         ticket = None
         try:
-            ticket = await asyncio.to_thread(premium.reserve, player_id, "ai")
+            ticket = await asyncio.to_thread(
+                premium.reserve, player_id, "ai", environment
+            )
             if ticket is None:
                 return JSONResponse({"error": "quota"}, status_code=403)
             history = storage.job_chat_history(job_id)
             runner = chat or services.answer_job_followup
             try:
                 reply = await asyncio.to_thread(
+                    sandbox_spend.run,
+                    environment,
                     runner,
                     player_id,
                     report,
@@ -695,6 +742,10 @@ def create_app(
                     text,
                     language,
                     job.get("stroke") or "",
+                )
+            except sandbox_spend.BudgetUnavailable:
+                return JSONResponse(
+                    {"error": "sandbox_budget_unavailable"}, status_code=503
                 )
             except Exception:
                 logger.exception("job chat failed job=%s", job_id)
@@ -734,37 +785,27 @@ def create_app(
     premium.initialize()
 
     async def premium_request(request: Request) -> Response:
-        action = request.url.path.rsplit("/", 1)[-1]
-        notification = action == "notifications"
         try:
-            player = None if notification else _bearer_player(request)
+            player = _bearer_player(request)
         except AuthError as exc:
             return JSONResponse({"error": str(exc)}, status_code=401)
-        if request.method == "GET":
-            state = await asyncio.to_thread(premium.status, player)
-            return JSONResponse(state, headers={"Cache-Control": "no-store"})
-        if not premium.enabled():
-            return Response(status_code=404)
-        try:
-            body = await request.json()
-            if not isinstance(body, dict):
-                raise ValueError()
-            if action == "events":
-                await asyncio.to_thread(premium.track, player, body)
-                return Response(status_code=204)
-            await asyncio.to_thread(premium.ingest, body, notification, player)
-        except premium.WrongOwner:
-            return Response(status_code=204 if notification else 409)
-        except ValueError:
-            return JSONResponse({"error": "invalid payload"}, status_code=400)
-        if notification:
-            return Response(status_code=204)
-        return JSONResponse(await asyncio.to_thread(premium.status, player))
+        return await premium_release.handle(request, player)
 
     routes = [
         Route("/v1/premium", premium_request, methods=["GET"]),
         Route("/v1/premium/transactions", premium_request, methods=["POST"]),
-        Route("/v1/premium/notifications", premium_request, methods=["POST"]),
+        Route("/v1/premium/session", premium_request, methods=["POST"]),
+        Route("/v1/premium/notifications", premium_release.handle, methods=["POST"]),
+        Route(
+            "/v1/premium/notifications/production",
+            premium_release.handle,
+            methods=["POST"],
+        ),
+        Route(
+            "/v1/premium/notifications/sandbox",
+            premium_release.handle,
+            methods=["POST"],
+        ),
         Route("/v1/premium/events", premium_request, methods=["POST"]),
         Route("/v1/auth/apple", auth_apple, methods=["POST"]),
         Route("/v1/auth/guest", auth_guest, methods=["POST"]),
@@ -791,6 +832,7 @@ def create_app(
         Route("/v1/progress", progress, methods=["GET"]),
         Route("/v1/device-tokens", device_tokens, methods=["POST"]),
     ]
+    routes.extend(apple_link.build_routes(_bearer_player, AuthError))
     if servelab_routes is not None:
         routes.extend(servelab_routes)
     else:

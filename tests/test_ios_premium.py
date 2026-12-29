@@ -4,6 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from appstoreserverlibrary.signed_data_verifier import (
+    VerificationException,
+    VerificationStatus,
+)
 from starlette.testclient import TestClient
 
 import http_api
@@ -15,10 +19,23 @@ import storage
 def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "DB_PATH", tmp_path / "players.db")
     monkeypatch.setenv("IOS_PREMIUM_ENABLED", "1")
+    monkeypatch.setenv("IOS_PREMIUM_FREE_LIMITS_ENABLED", "1")
     monkeypatch.setenv("IOS_PRODUCT_MONTHLY", "M")
     monkeypatch.setenv("IOS_PRODUCT_YEARLY", "Y")
+    monkeypatch.setenv("IOS_APP_APPLE_ID", "123")
+    monkeypatch.setenv("APPLE_BUNDLE_ID", "app.advantace.ios")
+    monkeypatch.delenv("IOS_PREMIUM_SANDBOX_ENABLED", raising=False)
     mock = Mock()
-    monkeypatch.setattr(premium, "verifier", lambda: mock)
+    sandbox = Mock()
+    sandbox.verify_and_decode_app_transaction.side_effect = VerificationException(
+        VerificationStatus.INVALID_ENVIRONMENT
+    )
+    mock.verify_and_decode_app_transaction.return_value = SimpleNamespace(
+        receiptType="Production", appAppleId=123, bundleId="app.advantace.ios"
+    )
+    monkeypatch.setattr(
+        premium, "verifier", lambda env: mock if env == "Production" else sandbox
+    )
 
     async def coach(*args):
         return 10
@@ -31,7 +48,10 @@ def setup(tmp_path, monkeypatch):
     user = client.post("/v1/auth/apple", json={"identity_token": "player"}).json()
     client.headers["Authorization"] = "Bearer " + user["token"]
     player = user["player_id"]
-    state = client.get("/v1/premium").json()
+    state = client.post(
+        "/v1/premium/session", json={"signedAppTransaction": "app"}
+    ).json()
+    assert state["environment"] == "Production"
     now = int(time.time() * 1000)
     tx = SimpleNamespace(
         appAccountToken=state["accountToken"],
@@ -108,12 +128,14 @@ def test_verified_transaction_replay_refund_and_ownership(setup):
             == 1
         )
     other = client.post("/v1/auth/apple", json={"identity_token": "other"}).json()
+    headers = {"Authorization": "Bearer " + other["token"]}
     assert (
         client.post(
-            path, json=data, headers={"Authorization": "Bearer " + other["token"]}
+            "/v1/premium/session", json={"signedAppTransaction": "app"}, headers=headers
         ).status_code
-        == 409
+        == 200
     )
+    assert client.post(path, json=data, headers=headers).status_code == 409
     tx.signedDate += 100
     tx.revocationDate = tx.signedDate
     assert (
@@ -247,7 +269,7 @@ def test_invalid_signature_rejected(setup, monkeypatch):
 
     client, player, _ = setup
     check = SignedDataVerifier([], False, Environment.SANDBOX, "app.advantace.ios")
-    monkeypatch.setattr(premium, "verifier", lambda: check)
+    monkeypatch.setattr(premium, "verifier", lambda env: check)
     assert (
         client.post(
             "/v1/premium/transactions", json={"signedTransaction": "invalid"}

@@ -960,6 +960,8 @@ def get_or_create_apple_player(apple_sub: str) -> int:
     now = _now_sql()
     with _connect() as conn:
         _init_db(conn)
+        # Serialize first sign-in with attaching this Apple ID on another device.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             """
             SELECT player_id FROM identities

@@ -1,0 +1,28 @@
+[Unit]
+Description=AdvantAce App Store V2 (%i)
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+User=advstore-%i
+StateDirectory=advantace-store-%i
+StateDirectoryMode=0700
+WorkingDirectory=/opt/advantace-store
+Environment=IOS_STORE_ENVIRONMENT=%i
+Environment=APPLE_BUNDLE_ID=app.advantace.ios
+Environment=IOS_APP_APPLE_ID=6836769674
+Environment=IOS_PRODUCT_MONTHLY=app.advantace.ios.monthly2
+Environment=IOS_PRODUCT_YEARLY=app.advantace.ios.annually
+Environment=IOS_APPLE_ROOTS=/opt/advantace-store/AppleRootCA-G3.cer
+EnvironmentFile=/opt/advantace-store/%i.port
+ExecStart=/opt/advantace-store/venv/bin/python -B -m uvicorn store_v2:create_app --factory --host 127.0.0.1 --port ${PORT} --no-access-log --limit-concurrency 32
+Restart=on-failure
+RestartSec=5
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -9,20 +10,72 @@ from uuid import uuid4
 
 import storage
 
+PRODUCTION = "Production"
+SANDBOX = "Sandbox"
 
-def enabled():
-    return os.getenv("IOS_PREMIUM_ENABLED") == "1"
+
+def enabled(environment=PRODUCTION):
+    key = {PRODUCTION: "IOS_PREMIUM_ENABLED", SANDBOX: "IOS_PREMIUM_SANDBOX_ENABLED"}[
+        environment
+    ]
+    return os.getenv(key) == "1"
 
 
-@lru_cache(maxsize=1)
-def verifier():
+def configured():
+    return enabled() or enabled(SANDBOX)
+
+
+def _legacy_free(environment):
+    return (
+        environment == PRODUCTION
+        and os.getenv("IOS_PREMIUM_FREE_LIMITS_ENABLED") != "1"
+    )
+
+
+def execution_enabled(environment):
+    if environment == PRODUCTION:
+        return True
+    return (
+        enabled(environment)
+        and os.getenv("IOS_PREMIUM_SANDBOX_EXECUTION_ENABLED") == "1"
+    )
+
+
+def _sandbox_path():
+    return storage.DB_PATH.with_name(storage.DB_PATH.stem + ".ios-sandbox.sqlite3")
+
+
+def connect(environment=PRODUCTION):
+    if environment == PRODUCTION:
+        return storage._connect()
+    if environment != SANDBOX:
+        raise ValueError("Invalid store environment")
+    db = sqlite3.connect(_sandbox_path(), timeout=30)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def delete_sandbox_profile(player):
+    # The main player deletion cascades Production rows. Release Sandbox
+    # lives in a separate database, including when its flag is paused.
+    if not _sandbox_path().is_file():
+        return
+    with connect(SANDBOX) as db:
+        db.execute("DELETE FROM events WHERE user_id=?", (player,))
+        db.execute("DELETE FROM players WHERE id=?", (player,))
+
+
+@lru_cache(maxsize=3)
+def verifier(environment=None):
     from appstoreserverlibrary.models.Environment import Environment
     from appstoreserverlibrary.signed_data_verifier import SignedDataVerifier
 
     environment = {
         "Production": Environment.PRODUCTION,
         "Sandbox": Environment.SANDBOX,
-    }[os.environ["IOS_STORE_ENVIRONMENT"]]
+    }[environment or os.environ["IOS_STORE_ENVIRONMENT"]]
     roots = [
         Path(p).read_bytes() for p in os.environ["IOS_APPLE_ROOTS"].split(os.pathsep)
     ]
@@ -43,14 +96,41 @@ def products():
 
 
 def initialize():
-    if not enabled():
+    if not configured():
         return
     if len(products()) != 2 or not all(products()):
         raise ValueError("Configure both iOS products")
-    verifier()
     with storage._connect() as db:
+        db.execute(
+            """CREATE TABLE IF NOT EXISTS ios_premium_sessions (
+           session TEXT PRIMARY KEY REFERENCES api_sessions(token) ON DELETE CASCADE,
+           player INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+           environment TEXT NOT NULL CHECK(environment IN ('Production','Sandbox'))
+        )"""
+        )
+    for environment in (PRODUCTION, SANDBOX):
+        verifier(environment)
+        if enabled(environment):
+            initialize_tables(environment)
+
+
+def initialize_tables(environment=PRODUCTION):
+    with connect(environment) as db:
+        if environment == SANDBOX:
+            db.executescript(
+                """
+            CREATE TABLE IF NOT EXISTS players (id INTEGER PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                event_type TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
+            );
+            """
+            )
         db.executescript(
             """
+        CREATE TABLE IF NOT EXISTS ios_notifications (
+            uuid TEXT PRIMARY KEY, received TEXT DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS ios_accounts (
           player INTEGER PRIMARY KEY REFERENCES players(id) ON DELETE CASCADE,
           token TEXT UNIQUE NOT NULL
@@ -118,20 +198,40 @@ def _status(db, player, now):
     )
 
 
-def status(player):
-    if not enabled():
+def status(player, environment=PRODUCTION):
+    if not enabled(environment):
         return {"enabled": False}
-    with storage._connect() as db:
-        return _status(db, player, int(time.time()))[1]
+    with connect(environment) as db:
+        if environment == SANDBOX:
+            db.execute("INSERT OR IGNORE INTO players(id) VALUES (?)", (player,))
+        period, state = _status(db, player, int(time.time()))
+    if period == "free" and _legacy_free(environment):
+        # The monthly allowance uses its own DB connection, after account creation.
+        import billing
+
+        state["videosLeft"] = billing.get_plan(player).analyses_left
+        state["questionsLeft"] = None
+    return dict(
+        state,
+        environment=environment,
+        executionEnabled=execution_enabled(environment),
+    )
 
 
-def reserve(player, kind):
-    if not enabled():
+def reserve(player, kind, environment=PRODUCTION):
+    if not execution_enabled(environment):
+        return None
+    if not enabled(environment):
         return ""
-    with storage._connect() as db:
+    with connect(environment) as db:
         db.execute("BEGIN IMMEDIATE")
+        if environment == SANDBOX:
+            db.execute("INSERT OR IGNORE INTO players(id) VALUES (?)", (player,))
         now = int(time.time())
         period, state = _status(db, player, now)
+        if period == "free" and _legacy_free(environment):
+            # Use the same legacy path as when purchases were disabled.
+            return ""
         key = "videosLeft" if kind == "video" else "questionsLeft"
         if state[key] == 0:
             _event(
@@ -156,7 +256,7 @@ def reserve(player, kind):
             "INSERT INTO ios_usage VALUES (?,?,?,?,?,0)",
             (ticket, player, period, kind, now),
         )
-        return ticket
+        return (environment, ticket)
 
 
 def _event(db, player, name, payload):
@@ -169,7 +269,8 @@ def _event(db, player, name, payload):
 def settle(ticket, success):
     if not ticket:
         return
-    with storage._connect() as db:
+    environment, ticket = ticket
+    with connect(environment) as db:
         if not success:
             db.execute("DELETE FROM ios_usage WHERE id=? AND done=0", (ticket,))
             return
@@ -189,11 +290,10 @@ class WrongOwner(Exception):
     pass
 
 
-def accept(tx, player=None):
+def accept(tx, player=None, environment=PRODUCTION):
     plan = products().get(tx.productId)
     if not plan or not all(
         (
-            tx.appAccountToken,
             tx.originalTransactionId,
             tx.transactionId,
             tx.purchaseDate,
@@ -204,11 +304,22 @@ def accept(tx, player=None):
         raise ValueError("Invalid transaction")
     revoked = bool(tx.revocationDate or tx.isUpgraded)
     trial = tx.rawOfferDiscountType == "FREE_TRIAL"
-    with storage._connect() as db:
+    with connect(environment) as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute(
-            "SELECT player FROM ios_accounts WHERE token=?", (str(tx.appAccountToken),)
-        ).fetchone()
+        if tx.appAccountToken:
+            row = db.execute(
+                "SELECT player FROM ios_accounts WHERE token=?",
+                (str(tx.appAccountToken),),
+            ).fetchone()
+        elif player is None:
+            # A signed renewal/refund may omit the appAccountToken. Only an
+            # already owned original in this exact environment may be updated.
+            row = db.execute(
+                "SELECT player FROM ios_transactions WHERE original=? LIMIT 1",
+                (tx.originalTransactionId,),
+            ).fetchone()
+        else:
+            raise WrongOwner()
         if not row or (player is not None and row[0] != player):
             raise WrongOwner()
         owner = row[0]
@@ -255,13 +366,13 @@ def accept(tx, player=None):
             _event(db, owner, name, {"plan": plan})
 
 
-def ingest(data, notification, player):
+def ingest(data, notification, player, environment=PRODUCTION):
     from appstoreserverlibrary.signed_data_verifier import VerificationException
 
     signed = data.get("signedPayload" if notification else "signedTransaction")
     if not isinstance(signed, str) or not signed or len(signed) > 100000:
         raise ValueError()
-    check = verifier()
+    check = verifier(environment)
     try:
         if notification:
             message = check.verify_and_decode_notification(signed)
@@ -270,13 +381,17 @@ def ingest(data, notification, player):
                 return
         tx = check.verify_and_decode_transaction(signed)
     except VerificationException as exc:
+        from appstoreserverlibrary.signed_data_verifier import VerificationStatus
+
+        if exc.status == VerificationStatus.RETRYABLE_VERIFICATION_FAILURE:
+            raise
         raise ValueError() from exc
     if notification and tx.productId not in products():
         return
-    accept(tx, player)
+    accept(tx, player, environment)
 
 
-def track(player, data):
+def track(player, data, environment=PRODUCTION):
     name = data.get("name")
     source = data.get("source")
     plan = data.get("plan")
@@ -323,5 +438,5 @@ def track(player, data):
         if "variant" not in payload or data["trialOffered"] not in ("yes", "no"):
             raise ValueError()
         payload["trialOffered"] = data["trialOffered"]
-    with storage._connect() as db:
+    with connect(environment) as db:
         _event(db, player, name, payload)

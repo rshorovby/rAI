@@ -7,6 +7,7 @@ from typing import Optional
 from google import genai
 from google.genai import types
 
+import sandbox_spend
 from analysis_schema import build_response_schema, drill_ids_from_catalog, to_sdk_schema
 from config import (
     focus_evidence_required,
@@ -147,10 +148,11 @@ class VideoAnalyzer:
         timeout = (
             FLEX_HTTP_TIMEOUT_MS if gemini_service_tier() == "flex" else HTTP_TIMEOUT_MS
         )
-        self._client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=timeout),
-        )
+        options = types.HttpOptions(timeout=timeout)
+        self._sandbox = sandbox_spend.active()
+        if self._sandbox:
+            options.retry_options = types.HttpRetryOptions(attempts=1)
+        self._client = genai.Client(api_key=api_key, http_options=options)
         self._model = model
 
     def analyze(
@@ -305,6 +307,14 @@ class VideoAnalyzer:
         attempt = 0
         while True:
             try:
+                if self._sandbox or sandbox_spend.active():
+                    if not self._sandbox:
+                        raise sandbox_spend.BudgetUnavailable()
+                    return sandbox_spend.generate(
+                        self._client.models.generate_content,
+                        model or self._model,
+                        **kwargs,
+                    )
                 return self._client.models.generate_content(
                     model=model or self._model, **kwargs
                 )
